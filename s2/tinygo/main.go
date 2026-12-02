@@ -14,6 +14,10 @@ type serialPort interface {
 
 const seed uint32 = 0x12345678
 
+const captureCapacity = 65536
+
+var capture [captureCapacity]byte
+
 func next(s *uint32) byte {
 	x := *s
 	x ^= x << 13
@@ -71,6 +75,7 @@ func main() {
 	state := seed
 	count, mismatch := 1, 0
 	first := readWait(p)
+	capture[0] = first
 	if first != next(&state) {
 		mismatch++
 	}
@@ -88,6 +93,9 @@ func main() {
 	for {
 		b, err := p.ReadByte()
 		if err == nil {
+			if count < len(capture) {
+				capture[count] = b
+			}
 			if b != next(&state) {
 				mismatch++
 			}
@@ -117,6 +125,27 @@ func main() {
 		runtime.Gosched()
 	}
 	send(p, fmt.Sprintf("S2 RESULT %d %d %d\n", count, mismatch, buffered))
+	// Optional, explicitly requested binary frame follows the text result.
+	var request [8]byte
+	for i := range request {
+		request[i] = readWait(p)
+	}
+	if string(request[:]) == "S2 DATA\n" {
+		n := count
+		if n > len(capture) {
+			n = len(capture)
+		}
+		if send(p, fmt.Sprintf("S2 DATA %d %d\n", n, count-n)) {
+			data := capture[:n]
+			for len(data) > 0 {
+				written, err := p.Write(data)
+				if err != nil || written <= 0 || written > len(data) {
+					break
+				}
+				data = data[written:]
+			}
+		}
+	}
 	for {
 		time.Sleep(time.Second)
 	}

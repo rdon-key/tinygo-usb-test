@@ -101,6 +101,7 @@ func classify(sent, received, mismatch int) string {
 func run() int {
 	port := flag.String("port", "", "serial port: COM12 or /dev/ttyACM0")
 	size := flag.Int("size", 20000, "payload size (1..1048576)")
+	detail := flag.Bool("detail", false, "save and analyze received bytes (size <= 65536)")
 	pause := flag.Int("pause-ms", 20, "pause after first byte (0..1000 ms)")
 	flag.Parse()
 	fail := func(err error) int {
@@ -114,6 +115,9 @@ func run() int {
 	if !validPort(*port) || *size < 1 || *size > 1048576 || *pause < 0 || *pause > 1000 || flag.NArg() != 0 {
 		return fail(fmt.Errorf("invalid arguments; see -help"))
 	}
+	if *detail && *size > 65536 {
+		return fail(fmt.Errorf("detail capture capacity is 65536 bytes"))
+	}
 	fmt.Println("S2 - USB RX RingBuffer Race Reproducer")
 	fmt.Printf("Port       : %s\nSize       : %d\nPause (ms) : %d\n", *port, *size, *pause)
 	p, err := openPort(*port)
@@ -122,7 +126,7 @@ func run() int {
 	}
 	defer p.Close()
 	// An outer watchdog bounds a stuck synchronous OS call as well.
-	timer := time.AfterFunc(30*time.Second, func() { fmt.Println("Result     : TIMEOUT"); os.Exit(1) })
+	timer := time.AfterFunc(60*time.Second, func() { fmt.Println("Result     : TIMEOUT"); os.Exit(1) })
 	defer timer.Stop()
 	deadline := time.Now().Add(5 * time.Second)
 	if _, err = writeAll(p, []byte(fmt.Sprintf("S2 %04d\n", *pause)), deadline); err != nil {
@@ -156,6 +160,11 @@ func run() int {
 	}
 	result := classify(sent, received, mismatch)
 	fmt.Printf("Received   : %d\nBuffered   : %d\nMismatch   : %d\nResult     : %s\n", received, buffered, mismatch, result)
+	if *detail {
+		if err := getDetail(p, data[:sent], received); err != nil {
+			return fail(err)
+		}
+	}
 	if result != "PASS" {
 		return 1
 	}
