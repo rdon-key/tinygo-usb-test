@@ -56,9 +56,9 @@ func openPort(port string) (*serialPort, error) {
 		dcb[20] = 0
 		e = comm("SetCommState", h, unsafe.Pointer(&dcb[0]))
 	}
-	// Each synchronous syscall returns within 50ms (read) / 100ms (write).
+	// Each synchronous syscall returns within 50ms (read) / 7000ms (write).
 	// main supplies a 10-second total timeout.
-	timeouts := [5]uint32{0, 0, 50, 0, 100}
+	timeouts := [5]uint32{0, 0, 50, 0, 7000}
 	if e == nil {
 		e = comm("SetCommTimeouts", h, unsafe.Pointer(&timeouts[0]))
 	}
