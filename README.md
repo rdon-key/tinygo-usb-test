@@ -2,6 +2,7 @@
 
 T0はLEDの目視確認、T1はPING/PONG正常系ベースライン。T2以降は独立したストレス・遷移試験。
 個別仕様は [T0](t0/README.md)、[T1](t1/README.md) を参照。
+[T13](t13/README.md) はRaspberry PiのlibusbからBulk OUTへZLPを送り、EP0で受信ハンドラの呼び出しを検証する。実機で各100周を実行し、RP2040は700/700 PASS、RA4M1は修正前300/700 PASS、修正後700/700 PASSだった。各試験のTIMEOUT・ERROR・ABORTEDは0件。[比較結果とCSV](t13/README.md#ra4m1の実機結果)
 Makefileは既存のプロトコル・Pico処理・ホストの判定条件を変更しない。
 Python 3標準ライブラリ、GNU Make、インストール済みGo/TinyGoを使用する。追加パッケージ不要。
 

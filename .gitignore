@@ -11,6 +11,9 @@ t[0-9]*/pc/main
 # Test logs
 t[0-9]*/logs/
 *.csv
+!/t13/evidence/t13-rp2040-100-sweeps-20261215.csv
+!/t13/evidence/t13-ra4m1-before-fix-100-sweeps-20261216.csv
+!/t13/evidence/t13-ra4m1-after-fix-100-sweeps-20261216.csv
 
 # Temporary files
 *.tmp

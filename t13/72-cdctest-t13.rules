@@ -1,0 +1,2 @@
+# T13 vendor-specific Bulk OUT test device.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="cafe", ATTR{idProduct}=="5a13", OWNER:="root", GROUP:="plugdev", MODE:="0660", TAG-="uaccess"
