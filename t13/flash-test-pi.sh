@@ -45,10 +45,10 @@ if [[ $mode == flash ]]; then
     mountpoint=$(realpath -e -- "$mountpoint") || fail 'The BOOTSEL mountpoint does not exist.'
 fi
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-[[ -x ./t13-pc ]] || fail 'Build the host with bash setup-pi.sh first.'
+[[ -x ./t13-pc ]] || fail 'Build the host with bash setup-pi.sh --build-only first.'
 
 if [[ $mode == flash ]]; then
-    sha256sum --check SHA256SUMS
+    [[ -s t13-pico.uf2 ]] || fail 'Build t13-pico.uf2 first.'
     source_device=$(findmnt -rn -o SOURCE --mountpoint "$mountpoint") ||
         fail "No filesystem is mounted at $mountpoint."
     [[ -b $source_device && $(lsblk -dnro LABEL -- "$source_device") == RPI-RP2 ]] ||
@@ -56,12 +56,12 @@ if [[ $mode == flash ]]; then
     [[ -r $mountpoint/INFO_UF2.TXT ]] &&
         grep -Eq '^Board-ID:[[:space:]]*RPI-RP2[[:space:]]*$' "$mountpoint/INFO_UF2.TXT" ||
         fail "The BOOTSEL volume at $mountpoint did not identify itself as RPI-RP2."
-    lsusb -d 2e8a:0003 >/dev/null || fail 'The RP2040 BOOTSEL USB device is not enumerated.'
+    boot_devices=$(lsusb -d 2e8a:0003) || fail 'The RP2040 BOOTSEL USB device is not enumerated.'
+    [[ -n $boot_devices && $boot_devices != *$'\n'* ]] || fail 'Connect exactly one RP2040 BOOTSEL device.'
     if lsusb -d cafe:5a13; then
         fail 'A T13 device is already enumerated. Disconnect it before flashing.'
     fi
 
-    cat tinygo-version.txt
     printf 'Writing %s to %s (%s)\n' t13-pico.uf2 "$mountpoint" "$source_device"
     timeout 20s cp -- t13-pico.uf2 "$mountpoint/t13-pico.uf2"
     if findmnt -rn --mountpoint "$mountpoint" >/dev/null; then

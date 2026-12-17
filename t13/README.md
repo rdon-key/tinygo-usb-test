@@ -26,42 +26,69 @@ soon as the previous one completes and reads the EP0 log after the sequence.
 
 ## Build, flash, and run
 
-From the repository root in Windows PowerShell, build and transfer the bundle
-for your board. Replace the example Pi IP address and SSH user.
+Use a Raspberry Pi Pico (RP2040) or Arduino UNO R4 WiFi (RA4M1).
+The Linux host requires Go 1.20 or newer, a C compiler, `pkg-config`,
+libusb 1.0 development headers, and access to USB device `cafe:5a13`.
+The Pico firmware uses `-serial=none`. The UNO R4 WiFi firmware needs a
+TinyGo build with RA4M1 USB device support. The original comparison used
+TinyGo revision `9065448c`.
 
-```powershell
-.\t13\build-transfer.ps1 -PiHost 192.0.2.52 -PiUser user
-.\t13\build-transfer.ps1 -Target arduino-uno-r4-wifi -PiHost 192.0.2.52 -PiUser user
-```
-
-On the Pi, run the commands for your board from the transferred bundle
-directory. The mount and port below are examples. Verify the actual BOOTSEL
-mount for the Pico or the bootloader port for the UNO R4 WiFi. Prerequisites,
-bootloader steps, and USB permissions are covered in the
-[setup and investigation notes](SETUP-AND-NOTES.md).
-
-**RP2040 (Pico)**
+From the repository root, build the firmware for the selected board.
 
 ```sh
+(cd t13 && tinygo build -target=pico -serial=none -scheduler=tasks -o t13-pico.uf2 ./pico)
+(cd t13 && tinygo build -target=arduino-uno-r4-wifi -serial=usb -scheduler=tasks -o t13-ra4m1.bin ./ra4m1)
+```
+
+If the firmware build machine is separate, copy the firmware into `t13/`
+in the Linux host's checkout. Then build the host on Linux.
+
+```sh
+cd t13
 bash setup-pi.sh --build-only
+```
+
+The flash helpers require `lsusb`. The Pico helper also uses `findmnt`
+and `lsblk`. Enter BOOTSEL on the verified Pico and set `MOUNT` to the
+actual `RPI-RP2` mountpoint.
+
+```sh
 lsblk -o NAME,LABEL,MOUNTPOINTS
-bash flash-test-pi.sh --mount /media/user/RPI-RP2 --count 1
-bash flash-test-pi.sh --test-only --count 100
+bash flash-test-pi.sh --mount "$MOUNT" --count 1
 ```
 
-**RA4M1 (Arduino UNO R4 WiFi)**
+For UNO R4 WiFi, double-tap RESET and verify the bootloader serial port.
+Set `PORT` to that port and `BOSSAC` to the path of Arduino
+`bossac` version `1.9.1-arduino7`. The script uses `udevadm` to verify
+the port and asks the bootloader for device information before writing.
 
 ```sh
-bash setup-pi.sh --build-only
-bash setup-pi.sh --ra4m1-tools
+lsusb -d 2341:1002
 ls -l /dev/serial/by-id/
-bash flash-test-ra4m1.sh --check --port /dev/ttyACM0
-bash flash-test-ra4m1.sh --flash --port /dev/ttyACM0 --count 1
+bash flash-test-ra4m1.sh --flash --port "$PORT" --bossac "$BOSSAC" --count 1
 ```
 
-`--count 1` runs all seven patterns once. Use `--count 100` for 100 sweeps
-(700 trials). The scripts save a separate CSV for each run in the bundle's
-`results/` directory.
+Connect only the board under test. Flash as a user who can write to the
+BOOTSEL volume or bootloader port. If the user can flash but cannot access
+the runtime USB node, use the provided [udev rule](72-cdctest-t13.rules)
+with your system's USB access policy or pass `--sudo` to elevate just the
+host test.
+
+Both boards enumerate as `cafe:5a13`. With T13 already flashed, run
+`./t13-pc -count 100 -out results` from `t13/`. One sweep includes all
+seven patterns. Use `-count 0` to continue until interrupted. Each run
+writes a new CSV. GP28 on Pico and the built-in LED on UNO R4 WiFi toggle
+every 500 ms as the heartbeat. Verify polarity and the current-limiting
+resistor for an external LED.
+
+## Verdict
+
+A short Bulk OUT transfer or an invalid or mismatched receive log is
+`FAIL`. A transfer deadline is `TIMEOUT`, another libusb or host error is
+`ERROR`, and an interrupted trial is `ABORTED`. Bulk OUT transfers allow
+2 seconds each and EP0 requests allow 5 seconds each. An observed callback
+mismatch is recorded and the sweep continues. The full run passes when
+all trials pass.
 
 ## Hardware results
 
@@ -71,9 +98,9 @@ callback condition in `usbReceive()`.
 
 | Hardware | PASS / trials | FAIL | TIMEOUT | ERROR | ABORTED | CSV |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| RP2040 (Pico) | 700/700 | 0 | 0 | 0 | 0 | [RP2040](evidence/t13-rp2040-100-sweeps-20261215.csv) |
-| RA4M1 before the fix | 300/700 | 400 | 0 | 0 | 0 | [Before](evidence/t13-ra4m1-before-fix-100-sweeps-20261216.csv) |
-| RA4M1 after the fix | 700/700 | 0 | 0 | 0 | 0 | [After](evidence/t13-ra4m1-after-fix-100-sweeps-20261216.csv) |
+| RP2040 (Pico) | 700/700 | 0 | 0 | 0 | 0 | [RP2040](https://github.com/rdon-key/tinygo-usb-test/blob/fbd5ebe9c58a279a851429b01d305566a36e81f7/t13/evidence/t13-rp2040-100-sweeps-20261215.csv) |
+| RA4M1 before the fix | 300/700 | 400 | 0 | 0 | 0 | [Before](https://github.com/rdon-key/tinygo-usb-test/blob/fbd5ebe9c58a279a851429b01d305566a36e81f7/t13/evidence/t13-ra4m1-before-fix-100-sweeps-20261216.csv) |
+| RA4M1 after the fix | 700/700 | 0 | 0 | 0 | 0 | [After](https://github.com/rdon-key/tinygo-usb-test/blob/fbd5ebe9c58a279a851429b01d305566a36e81f7/t13/evidence/t13-ra4m1-after-fix-100-sweeps-20261216.csv) |
 
 All RA4M1 Bulk OUT transfers completed at the requested lengths in both runs.
 Before the fix, the EP0 log lacked ZLP callbacks in cases 4–7, with 100 failures

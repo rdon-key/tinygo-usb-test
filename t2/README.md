@@ -12,20 +12,21 @@ Stop at the first non-PASS outcome. Never automatically reset, flush, retry, or 
 
 ## Build and run
 
-From the project root (Linux ARM64, Go 1.27.4, TinyGo 0.44.0):
+Use a Raspberry Pi Pico (RP2040), TinyGo 0.44.0, and a Linux host with Go.
+Run from the repository root. Enter BOOTSEL on the verified Pico and copy
+`build/t2-pico.uf2` to its `RPI-RP2` volume. After re-enumeration set `PORT`
+to its CDC port, or omit `-port` to auto-select a sole matching Pico.
 
 ```sh
-go build -o /tmp/t2-pc ./t2/pc/main.go
-go vet ./t2/pc/main.go
-go test -v ./t2/pc/main.go ./t2/pc/main_test.go
-tinygo build -target=pico -scheduler=tasks -o /tmp/t2-tasks.uf2 ./t2/pico/main.go
-tinygo build -target=pico -scheduler=cores -o /tmp/t2-cores.uf2 ./t2/pico/main.go
-make test TEST=t2 SCHED=tasks COUNT=2
-make test TEST=t2 SCHED=cores COUNT=2
+mkdir -p build
+tinygo build -target=pico -scheduler=tasks -o build/t2-pico.uf2 ./t2/pico/main.go
+go build -o build/t2-pc ./t2/pc/main.go
+./build/t2-pc -port "$PORT" -count 2
 ```
 
-Do not flash/run hardware tests until the physical target and wiring are verified.
-Use the existing root README flashing prerequisites. Direct host: `/tmp/t2-pc -count 2`.
+For a multicore comparison, build and flash with `-scheduler=cores`. See the
+[Linux launcher](../README.md#optional-linux-launcher-for-t0t11) for Make commands.
+
 Common flags: `-count 100` (0 unlimited), `-port` (auto if omitted), `-timeout 5s`,
 `-interval 100ms` (0 supported), `-csv` (new file only). Unknown flags/positional arguments are rejected.
 

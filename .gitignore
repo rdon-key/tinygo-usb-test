@@ -1,33 +1,51 @@
 # Build artifacts
+/build/
 *.uf2
 *.elf
 *.bin
 *.hex
-
-# Test binaries
+*.exe
+*.test
+t[0-9]*-pc
+s[0-9]*-host
 t[0-9]*/pc/pc
 t[0-9]*/pc/main
 
-# Test logs
-t[0-9]*/logs/
+# Test output and transferred bundles
+results/
+results-sudo/
+logs/
+evidence/
+final-evidence-*/
 *.csv
-!/t13/evidence/t13-rp2040-100-sweeps-20261215.csv
-!/t13/evidence/t13-ra4m1-before-fix-100-sweeps-20261216.csv
-!/t13/evidence/t13-ra4m1-after-fix-100-sweeps-20261216.csv
+*.log
+SHA256SUMS.host
 
-# Temporary files
+# Local configuration and temporary files
+power-config.json
+.env
+.env.local
+__pycache__/
+*.pyc
 *.tmp
 *.swp
 *~
 
-# Make launcher artifacts
-/build/
-/scripts/__pycache__/
-t[0-9]*/results/*/
-/build/
-/t*/results/
-/batch-*.log
-__pycache__/
-*.pyc
-*.uf2
-/t11/power-config.json
+# Internal notes and operator scripts
+/AGENTS.md
+/VALIDATION.md
+/run-batch.sh
+/run_usb_batch_recover.py
+/run-pr7110*.sh
+/s1/README.ja.md
+/t13/SETUP-AND-NOTES.md
+/t13/build-transfer.ps1
+/t14/FINAL-*.md
+/t14/PIPE-LIFECYCLE-*.md
+/t14/RESET-REGRESSION-COMPARISON.md
+/t14/RESULTS.md
+/t14/SETUP-AND-NOTES.md
+/t14/build-transfer.ps1
+/t14/ab-test/
+/t14/cdc-ra4m1/
+/t14/pr7110-ra4m1/
