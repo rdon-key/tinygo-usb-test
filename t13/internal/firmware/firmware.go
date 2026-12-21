@@ -1,4 +1,4 @@
-//go:build (pico && serial.none) || (arduino_uno_r4_wifi && serial.usb)
+//go:build ((pico || pico2) && serial.none) || (arduino_uno_r4_wifi && serial.usb)
 
 package firmware
 

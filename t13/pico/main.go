@@ -1,4 +1,4 @@
-//go:build pico && serial.none
+//go:build (pico || pico2) && serial.none
 
 package main
 
