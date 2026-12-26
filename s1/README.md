@@ -14,7 +14,7 @@ to its `RPI-RP2` volume. After reboot, set `PORT` to the verified CDC port.
 
 ```sh
 mkdir -p build
-(cd s1/tinygo && tinygo build -target=pico -scheduler=tasks -o ../../build/s1-pico.uf2 .)
+(cd s1/firmware && tinygo build -target=pico -scheduler=tasks -o ../../build/s1-pico.uf2 .)
 go -C s1/host build -o ../../build/s1-host .
 ./build/s1-host -port "$PORT" -size 1024
 ```

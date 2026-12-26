@@ -77,6 +77,7 @@ func capture(slot byte) {
 func stopped() {
 	if !armedUntil.IsZero() && samples[1][0] == 0 && stopCount < 2 {
 		if stopCount == 0 && stressTrial {
+			recordWriterStop()
 			writeAtStop = workerWriting()
 		}
 		stopCount++

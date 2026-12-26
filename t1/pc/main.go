@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cdctest/internal/hostusb"
 	"context"
 	"encoding/csv"
 	"errors"
@@ -49,13 +50,13 @@ func discover(port string) (device, error) {
 	for _, p := range paths {
 		d, e := identify("/dev/" + filepath.Base(p))
 		if e == nil {
-			if d.vid == "2e8a" && d.pid == "000a" {
+			if hostusb.Supported(d.vid, d.pid) {
 				candidates = append(candidates, d)
 			}
 		}
 	}
 	if len(candidates) != 1 {
-		return device{}, fmt.Errorf("Pico 2e8a:000a CDC candidates=%d; specify -port after checking USB identity", len(candidates))
+		return device{}, fmt.Errorf("supported CDC candidates=%d; specify -port after checking USB identity", len(candidates))
 	}
 	return candidates[0], nil
 }
@@ -221,7 +222,7 @@ func run() int {
 			}
 		}
 	}
-	if _, e = fmt.Fprintf(f, "# Test ID and Name: %s\n# Purpose: %s\n# Host and Device: Raspberry Pi 3 (Linux ARM64, Go host) <-> RP2040 Raspberry Pi Pico (TinyGo, target pico)\n# Test Procedure: %s\n# Protocol: ASCII PING <sequence> + LF; reply PONG <same sequence> + LF\n# Verification Method: %s\n# GP28 Heartbeat: ON for 500ms, OFF for 500ms, independent of USB CDC; heartbeat alone does not prove CDC health\n# Test Parameters: count=%d; timeout=%s; interval=%s; port=%s; csv=%s\n# Test Start Time: %s\n", testName, purpose, procedure, verification, *count, *timeout, *interval, strconv.Quote(portLabel), strconv.Quote(*output), start.Format(time.RFC3339Nano)); e != nil {
+	if _, e = fmt.Fprintf(f, "# Test ID and Name: %s\n# Purpose: %s\n# Host and Device: Raspberry Pi 3 (Linux ARM64, Go host) <-> supported TinyGo CDC board (record actual target and scheduler separately)\n# Test Procedure: %s\n# Protocol: ASCII PING <sequence> + LF; reply PONG <same sequence> + LF\n# Verification Method: %s\n# GP28 Heartbeat: ON for 500ms, OFF for 500ms, independent of USB CDC; heartbeat alone does not prove CDC health\n# Test Parameters: count=%d; timeout=%s; interval=%s; port=%s; csv=%s\n# Test Start Time: %s\n", testName, purpose, procedure, verification, *count, *timeout, *interval, strconv.Quote(portLabel), strconv.Quote(*output), start.Format(time.RFC3339Nano)); e != nil {
 		fmt.Fprintln(os.Stderr, "CSV metadata:", e)
 		return 2
 	}

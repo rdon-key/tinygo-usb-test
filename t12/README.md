@@ -14,7 +14,7 @@ actual name, and close other serial monitors.
 
 ```sh
 mkdir -p build
-(cd t12/tinygo && tinygo build -target=pico -scheduler=tasks -o ../../build/t12-pico.uf2 .)
+(cd t12/firmware && tinygo build -target=pico -scheduler=tasks -o ../../build/t12-pico.uf2 .)
 go -C t12/pc build -o ../../build/t12-pc .
 ./build/t12-pc -port "$PORT" -size 64 -pause 0ms
 ./build/t12-pc -port "$PORT" -size 4096 -pause 1s

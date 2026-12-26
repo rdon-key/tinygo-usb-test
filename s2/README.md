@@ -19,9 +19,9 @@ firmware for the board under test.
 
 ```sh
 mkdir -p build
-(cd s2/tinygo && tinygo build -target=pico -scheduler=tasks -serial=usb -o ../../build/s2-pico.uf2 .)
-(cd s2/tinygo && tinygo build -target=pico2 -scheduler=tasks -serial=usb -o ../../build/s2-pico2.uf2 .)
-(cd s2/tinygo && tinygo build -target=m5stamp-s3a -scheduler=tasks -serial=usb -o ../../build/s2-s3.elf .)
+(cd s2/firmware && tinygo build -target=pico -scheduler=tasks -serial=usb -o ../../build/s2-pico.uf2 .)
+(cd s2/firmware && tinygo build -target=pico2 -scheduler=tasks -serial=usb -o ../../build/s2-pico2.uf2 .)
+(cd s2/firmware && tinygo build -target=m5stamp-s3a -scheduler=tasks -serial=usb -o ../../build/s2-s3.elf .)
 go -C s2/host build -o ../../build/s2-host .
 ```
 
@@ -31,7 +31,7 @@ Pico board, copy its UF2 to the verified BOOTSEL volume (`RPI-RP2` or
 programming port before using TinyGo's ESP32 flash helper.
 
 ```sh
-(cd s2/tinygo && tinygo flash -target=m5stamp-s3a -scheduler=tasks -serial=usb -port "$PORT" .)
+(cd s2/firmware && tinygo flash -target=m5stamp-s3a -scheduler=tasks -serial=usb -port "$PORT" .)
 ```
 
 ## Run

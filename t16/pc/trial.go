@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -22,7 +23,10 @@ const (
 )
 
 const overlapName = "CDC write/reset overlap"
-const maxWriterFrames = 16
+const maxWriterFrames = 34
+const cdcFrameSize = 16
+const writerReportSize = 56
+const maxPIDSeedEchoes = 2
 
 type check struct {
 	Name     string
@@ -53,18 +57,17 @@ func verdict(checks []check) result {
 }
 
 type trial struct {
-	ctx                context.Context
-	stress             bool
-	d                  *device
-	token              uint64
-	checks             []check
-	notes              []string
-	started            bool
-	descriptor         []byte
-	writerFramesBefore int
-	writerCalls        int
-	writerIdle         bool
-	recovered          bool
+	ctx         context.Context
+	stress      bool
+	d           *device
+	token       uint64
+	checks      []check
+	notes       []string
+	started     bool
+	descriptor  []byte
+	writerFinal writerReport
+	writerIdle  bool
+	recovered   bool
 }
 
 func (t *trial) canRepeat(r result) bool {
@@ -110,7 +113,7 @@ func (t *trial) transferError(name string, err error, stimulus bool) {
 		return
 	}
 	r := fault
-	if stimulus && isTimeout(err) {
+	if stimulus && (isTimeout(err) || err == context.DeadlineExceeded) {
 		r = timeout
 	}
 	t.add(name, r, err.Error())
@@ -210,6 +213,9 @@ func validDescriptor(raw []byte) bool {
 			case iface == 0 && d[2] == 0x81 && d[3]&3 == 3:
 				found |= 16
 			case iface == 1 && d[2] == 0x82 && d[3]&3 == 2:
+				if binary.LittleEndian.Uint16(d[4:6]) != cdcBulkInPacketSize {
+					return false
+				}
 				found |= 32
 			case iface == 1 && d[2] == 0x02 && d[3]&3 == 2:
 				found |= 64
@@ -233,15 +239,25 @@ func (t *trial) openLines(after bool) bool {
 }
 
 func (t *trial) echo(name string, after bool) bool {
+	tag := "before"
+	if after {
+		tag = "after"
+	}
+	return t.echoUsing(name, tag, after, t.cdcReader(name), 0)
+}
+
+func cdcEchoPayload(token uint64, tag string) [cdcFrameSize]byte {
+	var sent [cdcFrameSize]byte
+	binary.LittleEndian.PutUint64(sent[:], token)
+	copy(sent[8:], tag)
+	return sent
+}
+
+func (t *trial) echoUsing(name, tag string, after bool, reader *cdcFrameReader, drained int) bool {
 	if !t.alive() {
 		return false
 	}
-	var sent, reply [16]byte
-	binary.LittleEndian.PutUint64(sent[:], t.token)
-	copy(sent[8:], "before")
-	if after {
-		copy(sent[8:], "after")
-	}
+	sent := cdcEchoPayload(t.token, tag)
 	n, err := t.d.bulk(0x02, sent[:])
 	if err != nil {
 		t.transferError(name+" OUT", err, after)
@@ -251,39 +267,66 @@ func (t *trial) echo(name string, after bool) bool {
 		t.assert(name+" OUT length", false, fmt.Sprintf("%d/%d", n, len(sent)))
 		return false
 	}
+	remainingWriterFrames := 0
 	if after && t.stress {
-		return t.stressEcho(name, sent)
+		remainingWriterFrames = maxWriterFrames - drained
 	}
-	n, err = t.d.bulk(0x82, reply[:])
-	t.notes = append(t.notes, fmt.Sprintf("%s sent=%x reply=%x", name, sent, reply[:n]))
+	t.notes = append(t.notes, fmt.Sprintf("%s sent=%x", name, sent))
+	c, err := readCDCEcho(sent, remainingWriterFrames, reader)
 	if err != nil {
 		t.transferError(name+" IN", err, after)
 		return false
 	}
-	match := n == len(reply) && sent == reply
-	t.assert(name, match, fmt.Sprintf("received %d bytes", n))
-	return match
+	t.add(name, c.Result, c.Evidence)
+	return c.Result == pass
 }
 
 func isWriterFrame(frame []byte, token uint64) bool {
-	return len(frame) == 16 && binary.LittleEndian.Uint64(frame) == token && string(frame[8:]) == "CORE1 TX"
+	return len(frame) == cdcFrameSize && binary.LittleEndian.Uint64(frame) == token && string(frame[8:]) == "CORE1 TX"
 }
 
-// Retain known writer frames as evidence while looking for the new echo.
-// A different nonce or payload cannot satisfy the recovery check.
-func readStressEcho(sent [16]byte, remainingWriterFrames int, read func([]byte) (int, error), observe func([]byte)) (check, error) {
-	for old := 0; old <= remainingWriterFrames; old++ {
-		var frame [16]byte
-		for filled := 0; filled < len(frame); {
-			n, err := read(frame[filled:])
-			filled += n
+// One reader belongs to one receive phase. Bytes beyond the current frame
+// stay buffered, and a frame can be assembled from several USB transfers.
+type cdcFrameReader struct {
+	read    func(*[cdcBulkInPacketSize]byte) (int, error)
+	observe func([]byte)
+	packet  [cdcBulkInPacketSize]byte
+	pending []byte
+}
+
+func (r *cdcFrameReader) next() ([cdcFrameSize]byte, error) {
+	var frame [cdcFrameSize]byte
+	for filled := 0; filled < len(frame); {
+		if len(r.pending) == 0 {
+			n, err := r.read(&r.packet)
+			if n < 0 || n > len(r.packet) {
+				return frame, fmt.Errorf("invalid Bulk IN length %d (capacity %d)", n, len(r.packet))
+			}
+			r.pending = r.packet[:n]
+			if n != 0 {
+				r.observe(r.pending)
+			}
 			if err != nil {
-				observe(frame[:filled])
-				return check{}, err
+				return frame, err
 			}
 		}
-		observe(frame[:])
+		n := copy(frame[filled:], r.pending)
+		filled += n
+		r.pending = r.pending[n:]
+	}
+	return frame, nil
+}
+
+func readCDCEcho(sent [cdcFrameSize]byte, remainingWriterFrames int, r *cdcFrameReader) (check, error) {
+	for old := 0; old <= remainingWriterFrames; old++ {
+		frame, err := r.next()
+		if err != nil {
+			return check{}, err
+		}
 		if frame == sent {
+			if len(r.pending) != 0 {
+				return check{Result: fail, Evidence: fmt.Sprintf("unexpected bytes after new echo: %x", r.pending)}, nil
+			}
 			return check{Result: pass, Evidence: fmt.Sprintf("new echo received after %d retained writer frames", old)}, nil
 		}
 		if !isWriterFrame(frame[:], binary.LittleEndian.Uint64(sent[:])) {
@@ -293,89 +336,180 @@ func readStressEcho(sent [16]byte, remainingWriterFrames int, read func([]byte) 
 	return check{Result: fail, Evidence: "received more writer frames than the trial can submit"}, nil
 }
 
-func (t *trial) stressEcho(name string, sent [16]byte) bool {
-	deadline := time.Now().Add(transferTimeout * time.Millisecond)
-	t.notes = append(t.notes, fmt.Sprintf("%s sent=%x", name, sent))
-	c, err := readStressEcho(sent, t.writerCalls-t.writerFramesBefore, func(data []byte) (int, error) {
-		if err := t.ctx.Err(); err != nil {
-			return 0, err
-		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return 0, context.DeadlineExceeded
-		}
-		return t.d.bulkWithin(0x82, data, int(remaining.Round(time.Millisecond)/time.Millisecond)+1)
-	}, func(frame []byte) {
-		t.notes = append(t.notes, fmt.Sprintf("%s receive=%x", name, frame))
-	})
-	if err == context.DeadlineExceeded {
-		t.add(name, timeout, "deadline elapsed while waiting for the new echo")
-		return false
+func (t *trial) cdcReader(name string) *cdcFrameReader {
+	return t.cdcReaderUntil(name, time.Now().Add(transferTimeout*time.Millisecond))
+}
+
+func (t *trial) cdcReaderUntil(name string, deadline time.Time) *cdcFrameReader {
+	return &cdcFrameReader{
+		read: func(packet *[cdcBulkInPacketSize]byte) (int, error) {
+			if err := t.ctx.Err(); err != nil {
+				return 0, err
+			}
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return 0, context.DeadlineExceeded
+			}
+			return t.d.readCDC(packet, int((remaining+time.Millisecond-1)/time.Millisecond))
+		},
+		observe: func(data []byte) {
+			t.notes = append(t.notes, fmt.Sprintf("%s Bulk IN chunk=%x", name, data))
+		},
 	}
-	if err != nil {
-		t.transferError(name+" IN", err, true)
-		return false
-	}
-	t.add(name, c.Result, c.Evidence)
-	return c.Result == pass
 }
 
 type writerReport struct {
 	idle      bool
+	active    bool
+	started   bool
+	stopped   bool
 	calls     int
 	bytes     int
 	flags     byte
+	startTick uint32
+	endTick   uint32
+	stopTick  uint32
 	errorText string
 }
 
 func decodeWriterReport(raw []byte, token uint64) (writerReport, bool) {
 	if len(raw) != 56 || string(raw[:4]) != "T16W" ||
-		binary.LittleEndian.Uint64(raw[4:]) != token || raw[12] > 1 || raw[13] > maxWriterFrames || raw[16]&^3 != 0 {
+		binary.LittleEndian.Uint64(raw[4:]) != token || raw[12] > 1 || raw[13] > 1 || raw[16]&^3 != 0 ||
+		raw[17] > 1 || raw[18] > 1 || raw[19] > 1 || (raw[12] == 1 && raw[17] == 1) ||
+		binary.LittleEndian.Uint16(raw[14:]) > maxWriterFrames*cdcFrameSize {
 		return writerReport{}, false
 	}
-	return writerReport{idle: raw[12] == 1, calls: int(raw[13]),
-		bytes: int(binary.LittleEndian.Uint16(raw[14:])), flags: raw[16], errorText: strings.TrimRight(string(raw[24:]), "\x00")}, true
+	return writerReport{idle: raw[12] == 1, active: raw[17] == 1, started: raw[18] == 1, stopped: raw[19] == 1,
+		calls: int(raw[13]), bytes: int(binary.LittleEndian.Uint16(raw[14:])), flags: raw[16],
+		startTick: binary.LittleEndian.Uint32(raw[20:]), endTick: binary.LittleEndian.Uint32(raw[24:]),
+		stopTick: binary.LittleEndian.Uint32(raw[28:]), errorText: strings.TrimRight(string(raw[32:]), "\x00")}, true
 }
 
-func (w writerReport) check(before int) check {
+func (w writerReport) check() check {
 	const name = "core 1 CDC Write"
-	evidence := fmt.Sprintf("calls=%d bytes=%d flags=%02x error=%q frames received before reset=%d",
-		w.calls, w.bytes, w.flags, w.errorText, before)
-	if !w.idle || w.calls < before {
+	evidence := fmt.Sprintf("calls=%d bytes=%d flags=%02x error=%q ticks(start,end,stop)=%d,%d,%d",
+		w.calls, w.bytes, w.flags, w.errorText, w.startTick, w.endTick, w.stopTick)
+	if !w.idle || w.active || !w.started || !w.stopped || w.calls != 1 {
 		return check{name, fault, evidence}
 	}
-	if w.flags != 0 || w.bytes != 16*w.calls {
+	if w.flags != 0 || w.bytes != maxWriterFrames*cdcFrameSize {
 		return check{name, fail, evidence}
 	}
 	return check{name, pass, evidence}
 }
 
-func (t *trial) awaitWriter() bool {
-	deadline := time.Now().Add(500 * time.Millisecond)
+func (t *trial) writerStatus(deadline time.Time) (writerReport, error) {
+	if err := t.ctx.Err(); err != nil {
+		return writerReport{}, err
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return writerReport{}, context.DeadlineExceeded
+	}
+	milliseconds := int((remaining + time.Millisecond - 1) / time.Millisecond)
+	if milliseconds > transferTimeout {
+		milliseconds = transferTimeout
+	}
+	raw := make([]byte, writerReportSize)
+	n, err := t.d.controlWithin("core 1 CDC Write report", 0xc0, 0x5b, 0, 2, raw, milliseconds)
+	if err != nil {
+		return writerReport{}, err
+	}
+	if n != len(raw) {
+		return writerReport{}, fmt.Errorf("short core 1 CDC Write report %d/%d", n, len(raw))
+	}
+	w, ok := decodeWriterReport(raw, t.token)
+	if !ok {
+		return writerReport{}, fmt.Errorf("malformed or foreign core 1 CDC Write report %x", raw)
+	}
+	return w, nil
+}
+
+func (t *trial) awaitActiveWriter() bool {
+	deadline := time.Now().Add(transferTimeout * time.Millisecond)
+	consecutive := 0
 	for {
-		raw := make([]byte, 56)
-		if !t.control("core 1 CDC Write report", 0xc0, 0x5b, 0, 2, raw, true) {
-			return false
-		}
-		w, ok := decodeWriterReport(raw, t.token)
-		if !ok {
-			t.add("core 1 CDC Write report", fault, fmt.Sprintf("malformed or foreign report %x", raw))
+		w, err := t.writerStatus(deadline)
+		if err != nil {
+			if t.ctx.Err() != nil {
+				t.alive()
+			} else if isTimeout(err) || errors.Is(err, context.DeadlineExceeded) {
+				t.add("core 1 CDC Write active", notTested, "active Write not confirmed before deadline")
+			} else {
+				t.transferError("core 1 CDC Write status", err, false)
+			}
 			return false
 		}
 		if w.idle {
-			c := w.check(t.writerFramesBefore)
-			t.checks = append(t.checks, c)
-			t.notes = append(t.notes, c.Evidence)
-			t.writerIdle, t.writerCalls = true, w.calls
-			return c.Result == pass
-		}
-		// The polling window is checked between synchronous USB requests.
-		if !time.Now().Before(deadline) {
-			t.add("core 1 CDC Write report", timeout, "writer did not stop before the polling deadline")
+			t.add("core 1 CDC Write active", notTested, "Write returned before Reset")
 			return false
 		}
-		time.Sleep(10 * time.Millisecond)
+		if w.active && w.started && w.calls == 0 && !w.stopped {
+			consecutive++
+			if consecutive == 2 {
+				t.notes = append(t.notes, fmt.Sprintf("writer active in two EP0 reports; start tick=%d", w.startTick))
+				return true
+			}
+		} else {
+			consecutive = 0
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
+}
+
+type unexpectedWriterFrame [cdcFrameSize]byte
+
+func (e unexpectedWriterFrame) Error() string { return fmt.Sprintf("unexpected writer frame %x", e[:]) }
+
+// Read while Write is pending so the retained TX ring can drain after reset.
+// Return as soon as Write finishes; the echo reader will validate any remainder.
+func readUntilWriterReturns(token uint64, r *cdcFrameReader, status func() (writerReport, error)) (writerReport, int, error) {
+	count := 0
+	for {
+		w, err := status()
+		if err != nil {
+			return writerReport{}, count, err
+		}
+		if w.idle {
+			return w, count, nil
+		}
+		if count == maxWriterFrames {
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		frame, err := r.next()
+		if err != nil {
+			return writerReport{}, count, err
+		}
+		if !isWriterFrame(frame[:], token) {
+			return writerReport{}, count, unexpectedWriterFrame(frame)
+		}
+		count++
+	}
+}
+
+func (t *trial) drainWriter() (*cdcFrameReader, int, bool) {
+	deadline := time.Now().Add(2 * time.Second)
+	r := t.cdcReaderUntil("retained writer data", deadline)
+	w, count, err := readUntilWriterReturns(t.token, r, func() (writerReport, error) { return t.writerStatus(deadline) })
+	if err != nil {
+		var unexpected unexpectedWriterFrame
+		if errors.As(err, &unexpected) {
+			t.add("retained writer data", fail, err.Error())
+		} else {
+			t.transferError("retained writer data or writer status", err, true)
+		}
+		return nil, count, false
+	}
+	t.writerFinal = w
+	c := w.check()
+	t.checks = append(t.checks, c)
+	t.notes = append(t.notes, fmt.Sprintf("drained writer frames before Write returned=%d; %s", count, c.Evidence))
+	if c.Result != pass {
+		return nil, count, false
+	}
+	t.writerIdle = true
+	return r, count, true
 }
 
 func (t *trial) arm() bool {
@@ -423,6 +557,31 @@ func (t *trial) snapshot(slot byte, m manifest) (snapshot, bool) {
 		t.add(fmt.Sprintf("snapshot %d", slot), fault, "missing, foreign or malformed observation")
 	}
 	return s, ok
+}
+
+func bulkPIDSeeded(s snapshot) bool { return s.pid&0x30 != 0 }
+
+// The last arm word freezes slot 0. A completed CDC echo advances the bulk
+// toggle through normal USB traffic; re-arm to observe the resulting state.
+func (t *trial) prepareBulkPID(before snapshot, m manifest) (snapshot, bool) {
+	for attempt := 1; !bulkPIDSeeded(before) && attempt <= maxPIDSeedEchoes; attempt++ {
+		name := fmt.Sprintf("PID seed CDC echo %d", attempt)
+		if !t.echoUsing(name, fmt.Sprintf("pid-%02d", attempt), false, t.cdcReader(name), 0) || !t.arm() {
+			return snapshot{}, false
+		}
+		var ok bool
+		before, ok = t.snapshot(0, m)
+		if !ok {
+			return snapshot{}, false
+		}
+	}
+	if !bulkPIDSeeded(before) {
+		t.add("RP2 bulk PID precondition", notTested,
+			fmt.Sprintf("bulk PID unchanged after %d extra CDC echoes: %02x", maxPIDSeedEchoes, before.pid))
+		return snapshot{}, false
+	}
+	t.add("RP2 bulk PID precondition", pass, fmt.Sprintf("old bulk PID=%02x", before.pid))
+	return before, true
 }
 
 func resetChecks(before, sample snapshot, coreStress bool) []check {
@@ -492,7 +651,7 @@ func (t *trial) reconfigured(s snapshot, m manifest, before snapshot, seeded boo
 	}
 	t.assert("RP2 OUT/IN buffer initialization", s.enables == 7 && s.words[0] == 0 && s.words[1] == 0 && s.words[2] == 0x440,
 		fmt.Sprintf("enable=%03b words=%08x", s.enables, s.words[:3]))
-	if seeded && before.pid&0x30 != 0 {
+	if seeded && bulkPIDSeeded(before) {
 		t.assert("RP2 software PID initialization", s.pid == 7, fmt.Sprintf("%02x -> %02x", before.pid, s.pid))
 	} else {
 		t.add("RP2 software PID initialization", notTested, "old bulk PID state did not differ")
@@ -500,14 +659,22 @@ func (t *trial) reconfigured(s snapshot, m manifest, before snapshot, seeded boo
 	t.notes = append(t.notes, "DATA0 on wire not measured; EP0 STALL bits diagnostic only")
 }
 
-func overlapCheck(s snapshot) check {
+func tickWithin(start, point, end uint32) bool {
+	span := end - start // The 32-bit microsecond clock may wrap during a trial.
+	return span <= 5_000_000 && point-start <= span
+}
+
+func overlapCheck(s snapshot, w writerReport) check {
 	if !s.defaultState() || s.flags&32 == 0 || s.stopCount > 1 {
 		return check{overlapName, fault, "missing or ambiguous Default-phase evidence"}
 	}
-	if s.stopCount == 1 && s.flags&16 != 0 {
-		return check{overlapName, pass, "the first class stop was observed within the current writer's Write attempt"}
+	if !w.started || !w.stopped || !w.idle {
+		return check{overlapName, fault, "missing writer timeline"}
 	}
-	return check{overlapName, notTested, "no Write attempt bracket covered the observed class stop"}
+	if s.stopCount == 1 && s.flags&16 != 0 && tickWithin(w.startTick, w.stopTick, w.endTick) {
+		return check{overlapName, pass, "test class-stop callback within the Write call bracket"}
+	}
+	return check{overlapName, notTested, "no confirmed Write call bracket at the test class-stop callback"}
 }
 
 func (t *trial) resetTrial(m manifest, port string) {
@@ -527,29 +694,19 @@ func (t *trial) resetTrial(m manifest, port string) {
 	if !haveBefore {
 		return
 	}
+	if !stress && m.rp2() {
+		before, haveBefore = t.prepareBulkPID(before, m)
+		if !haveBefore {
+			return
+		}
+	}
 	if stress {
 		if !t.control("start core 1 CDC writer", 0x40, 0x5a, 0, 2, nil, false) {
 			return
 		}
-		var first [16]byte
-		n, err := t.d.bulk(0x82, first[:])
-		if err != nil {
-			if isTimeout(err) && t.ctx.Err() == nil {
-				t.add("core 1 baseline CDC IN", notTested, fmt.Sprintf("writer transfer not established; partial=%x", first[:n]))
-			} else {
-				t.transferError("core 1 baseline CDC IN", err, false)
-			}
-			if t.ctx.Err() == nil {
-				t.awaitWriter()
-			}
+		if !t.awaitActiveWriter() {
 			return
 		}
-		if !isWriterFrame(first[:n], t.token) {
-			t.add("core 1 baseline CDC IN", fault, fmt.Sprintf("%x", first[:n]))
-			t.awaitWriter()
-			return
-		}
-		t.writerFramesBefore++
 	}
 	if !t.alive() {
 		return
@@ -557,7 +714,9 @@ func (t *trial) resetTrial(m manifest, port string) {
 	t.started = true
 	begin := time.Now()
 	err := t.d.reset()
-	t.notes = append(t.notes, fmt.Sprintf("port reset elapsed=%s result=%v", time.Since(begin), err))
+	finish := time.Now()
+	t.notes = append(t.notes, fmt.Sprintf("port reset start=%s end=%s elapsed=%s result=%v",
+		begin.Format(time.RFC3339Nano), finish.Format(time.RFC3339Nano), finish.Sub(begin), err))
 	if !t.alive() {
 		return
 	}
@@ -598,13 +757,24 @@ func (t *trial) resetTrial(m manifest, port string) {
 	if t.control("restored GET_CONFIGURATION", 0x80, 8, 0, 0, cfg, true) {
 		t.assert("restored configuration on EP0", cfg[0] == 1, fmt.Sprintf("%d", cfg[0]))
 	}
-	if t.descriptors(true) && (!stress || t.awaitWriter()) && t.openLines(true) {
-		t.recovered = t.echo("reconfigured CDC echo", true)
+	if t.descriptors(true) && t.openLines(true) {
+		if stress {
+			if reader, drained, ok := t.drainWriter(); ok {
+				t.recovered = t.echoUsing("reconfigured CDC echo", "after", true, reader, drained)
+			}
+		} else {
+			t.recovered = t.echo("reconfigured CDC echo", true)
+		}
 	}
 	if stress {
 		if haveSample {
 			t.notes = append(t.notes, fmt.Sprintf("core 1 writes returned at Default=%d, stop callbacks=%d", sample.worker, sample.stopCount))
-			t.checks = append(t.checks, overlapCheck(sample))
+			if t.writerIdle {
+				t.checks = append(t.checks, overlapCheck(sample, t.writerFinal))
+			} else {
+				t.add(overlapName, notTested, "writer timeline incomplete after recovery error")
+			}
+			t.notes = append(t.notes, "internal CDC lifecycle or DPRAM collision=NOT_TESTED; Write call bracket is the only overlap probe")
 		} else {
 			t.add(overlapName, fault, "Default snapshot unavailable")
 		}

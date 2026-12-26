@@ -39,7 +39,7 @@ before running the commands.
     printf 'Bundle: %s\n' "$bundle"
     cd t14
     tinygo version
-    tinygo build -target="$target" -serial=usb -scheduler=tasks -o "$bundle/$firmware" ./pico
+    tinygo build -target="$target" -serial=usb -scheduler=tasks -o "$bundle/$firmware" ./firmware
     cp -r go.mod internal pc setup-pi.sh flash-test-*.sh "$bundle/"
     cd "$bundle"
     sha256sum "$firmware" > SHA256SUMS

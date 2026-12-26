@@ -3,7 +3,7 @@
   "port": 0,
   "hub_vid": "0000",
   "hub_pid": "0000",
-  "usb_connection": "REPLACE_WITH_PICO_CONNECTION",
+  "usb_connection": "REPLACE_WITH_DEVICE_CONNECTION",
   "serial": "",
   "physical_vbus_verified": false,
   "exclusive_verified": false,

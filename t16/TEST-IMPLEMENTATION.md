@@ -98,3 +98,62 @@ TinyGo は `0.46.0-dev-019d4561`、`TINYGOROOT` は `fix/rp2040-usb-bus-reset` �
 ファームウェアは従来と同じ TinyGo の実行ファイルと参照作業ツリーで、Pico tasks、Pico cores、Pico 2 tasks、Pico 2 cores、UNO R4 WiFi tasks の全 5 構成でビルド成功。成果物と manifest は `%TEMP%/t16-r01-r09`。Linux ARM64 の既存ビルド環境でホストの `go build`、`go test -v ./pc`（9 テストおよびサブテスト）、`go vet ./pc` が成功。全 Go ソースの gofmt と Git の空白検査を確認した。
 
 TinyGo 本体、S1／S2、既存 T16 の実機結果は変更していない。既存 CSV 3 件の SHA-256 は一致した。実機試験は未実施。競合成立頻度、Default 採取成功率、バス上の DATA0、同期ポートリセットと進行中の Write の待ち時間は未測定。
+
+## T16 Bulk IN 受信処理の修正
+
+| ファイル | 変更内容 |
+| --- | --- |
+| `pc/usb_linux.go` | CDC Bulk IN の読み出しを、対象構成記述子の最大パケットサイズと同じ 64 B の固定受信領域を要求する経路に集約。overflow 時は libusb のエラーを残し、長さや内容が保証されないデータは判定に渡さない。 |
+| `pc/trial.go` | EP `0x82` の `wMaxPacketSize` を検証。64 B の転送受信と 16 B のフレーム組み立てを分離し、同じチャンクの余りを保持。通常エコーと競合時の Reset 前後で共用する。Reset 前に読み取った全 writer フレームを記録して Reset 後の上限に反映する。未知のフレームやエコー後の受信済み余剰バイトは明示的に判定し、raw の受信チャンクを CSV の観測欄に保存する。受信フェーズ全体の期限は各 1.5 秒。 |
+| `pc/evidence_test.go` | 64 B の一括受信（旧 3 フレームと新エコー）、分割と端数保持、Reset 前の複数フレームと端数、異なる nonce、エコー後の余剰、旧フレーム上限、途中エラーと部分データ、最大パケットサイズ不一致を合成入力で検証。 |
+
+R02 の継続条件と競合判定は変更していない。TinyGo 本体、ファームウェア、既存の実機試験結果は今回変更していない。以前からの `REPORT.md` の追記はそのまま保持した。実機試験は再開していないため、変更後の RP2040 での overflow 解消と競合成立率は未測定。
+
+Linux ARM64 の一時ディレクトリ（Go 1.27.4、libusb 1.0.28）で、`go build -o t16-pc ./pc`、`go test -v ./pc`（12 テストと 13 サブテスト）、`go vet ./pc` が成功した。ローカルで gofmt と `git diff --check` も確認した。
+
+## T16 競合成立率を高める試験方式の実装（2026-12-26）
+
+前回の新規 20 試行では競合項目がすべて NOT_TESTED だった。各試行で 2〜7 回の短い Write が stop までに戻り、旧方式の総投入量 256 B は TinyGo CDC TX ring の 512 B より小さい。各 Write の実行時間とリセット開始から class stop までの遅延は当時の CSV では個別に取得できない。既存結果は変更していない。
+
+| 変更ファイル | 今回の変更 |
+| --- | --- |
+| `firmware/cores.go` | 34 件の nonce 付き 16 B フレームを 544 B の単一 Write として core 1 に投入する。32 bit atomic で Write 開始・終了 tick、進行中・開始済み・復帰回数を公開。USB IRQ の core 0 で採った試験用 class stop callback tick とともに 56 B 診断応答へ格納。終了後に戻りバイト数とエラーを公開。 |
+| `firmware/main.go`／`tasks.go` | 最初の試験用 class stop callback の tick を記録。tasks／RA4M1 には処理なしの定義だけを追加し、通常試行の刺激と判定を維持。 |
+| `pc/usb_linux.go` | writer 診断の各 control 転送に残り期限を渡せるようにする。通常の control 転送の 1.5 秒設定は維持。 |
+| `pc/trial.go` | 起動後は Bulk IN を読まず、EP0 の進行中報告を 2 ms 以上離して 2 回確認してから Reset を発行する。ホストの Reset 開始・終了を RFC 3339 と単調経過時間で CSV 観測欄に記録。再構成後は Bulk IN と EP0 status を交互に使い、ring を排出しながら writer 終了を待つ。旧データと新エコーは同一 reader・合計 2 秒期限・最大 34 フレームの上限で照合。callback の進行中 bit と Write 前後の device tick の双方から API 呼び出し区間の重複を判定。内部競合は NOT_TESTED として観測欄に明記。 |
+| `pc/evidence_test.go` | 進行中／終了時の診断形式、tick の wrap、stop の曖昧さ、旧データの一括・分割受信、drain 中の終了、未知フレーム、34 件上限、期限超過、エコー後の余剰を合成入力で検査。 |
+| `README.md` | 新しい刺激、診断プロトコル、時刻の意味、判定と観測範囲、復旧上限を記載。 |
+
+### 設計と静的レビュー
+
+- host が Bulk IN を発行しない間、空の TX ring に対する 544 B Write は 512 B まで投入した後に空き待ちに入る。EP0 の進行中 status を 2 回確認して Reset する。ring 占有率は直接観測しないので、「内部の空き待ち」を実測 PASS としない。2 回の status は call bracket の継続を示すが、内部ロックや DPRAM 操作の位置を示さない。
+- `writerLive` の atomic release/acquire より後にだけ core 1 の非 atomic な戻りバイト数とエラーを読む。開始・終了 tick と進行中 bit は atomic、stop tick は core 0 専有。callback tick は CDC 自身の stop callback より後で、active bit との読み出し間には短いずれがある。tick は uint32 マイクロ秒の減算で 5 秒以下だけを比較する。ホスト時計とデバイス時計の同期は仮定しない。境界近傍の未確定は NOT_TESTED に保つ。
+- 再構成後に先に writer 終了を待つと、満杯の ring を解放できない。読み出したチャンクを 16 B フレームへ分割して nonce と内容を検査し、writer 終了後の残りを同じ reader で新エコーまで照合する。writer の戻り 544 B はバス受信量と別の証拠。データに不一致がある場合、既知フレームで隠さず FAIL とする。
+- pre-reset の進行中 status 確認は 1.5 秒、post-reset の旧データ受信・状態確認・新エコーは合計 2 秒、writer 総量は 544 B。同期 `libusb_reset_device` 自体は OS のブロッキング呼び出しで厳密な全体期限を付けられない。active が確認できない試行はリセットせず、writer が残る可能性があるため繰り返さない。
+- 通常試行の USB 構成状態、クラス停止、再構成、CDC エコーの判定と、tasks／RA4M1 の制御経路は変更していない。内部 critical section やハードウェア DMA/DPRAM の衝突には追加計測が必要。新方式の競合成立頻度と実機復旧は未測定。
+
+### 検証
+
+`fix/rp2040-usb-bus-reset` の既存作業ツリー、TinyGo `019d456185ba701871ec2015ed868f3559ebfe3d`、デフォルト最適化、`-serial=usb`、明示 scheduler でファームウェアをビルドした。成果物と manifest は `t16/results/t16-ring-block-build-final-20261226/` に別名で保存した。
+
+同フォルダには静的レビュー途中の成果物も残る。次の実機試験で使用する候補は下表の最終 BuildID に一致する manifest とファームウェアに限る。
+
+| Target | Scheduler | 最終 BuildID 先頭 | ビルド |
+| --- | --- | --- | --- |
+| pico | tasks | `f7a80e5c` | 成功 |
+| pico | cores | `9013f724` | 成功 |
+| pico2 | tasks | `d67f17c6` | 成功 |
+| pico2 | cores | `3e4e362a` | 成功 |
+| arduino-uno-r4-wifi | tasks | `1f8f650e` | 成功 |
+
+Raspberry Pi 上の Go 1.27.4／libusb 1.0.28 で `go build -o t16-pc ./pc`、`go test -count=1 -v ./pc`、`go vet ./pc` が成功。Windows 上の Go 1.27.1 で変更した Go ソースに `gofmt` を適用し、`git diff --check` が成功した。実機試験、TinyGo 本体の変更、コミット、push は行っていない。
+
+## 2026-12-26 T16通常試行のPID事前条件
+
+RP2040正式反復の2試行目では、Reset前の内部bulk PIDが `0x07` のままであり、再構成時の `0x07` への初期化を判定できず `NOT_TESTED` となった（観測は [REPORT.md](REPORT.md)）。これは事前条件不足で、PID初期化のFAILではない。
+
+変更は `t16/pc/trial.go` と `t16/pc/evidence_test.go` のホスト側に限る。RP2の通常試行は、従来どおりCDCライン設定、試行nonce付きのbaselineエコー、alternate 1、Remote Wakeup、論理Haltを設定してarmし、slot 0を読む。旧bulk PID bit `0x30` が立っていなければ、`pid-01`、必要なら`pid-02`という別内容の16 Bエコーを追加する。各エコーのOUT長とIN完全一致を確認後、同じ試行nonceで再armしてslot 0を固定・再取得する。追加は最大2回。最後まで非初期PIDを観測できなければ `RP2 bulk PID precondition=NOT_TESTED` としてReset前に終了する。非初期状態なら新しい判定項目をPASSとしてResetに進み、再構成時PID `0x07` との比較を維持する。PIDへの直接書込みはしない。
+
+静的レビューでは、再arm時にファームウェアの診断ハンドラが旧slotを消去し、同じnonceで新しいslot 0を採取することを確認した。追加転送のエコーを読み切ってから再armするため、スナップショットは転送途中のPID値を意図しない。異なるフレーム内容により、先行エコーの残留を新しいエコーのPASSと誤認しない。通常のCDC転送が実際にbulk PIDを変えるかは実機未検証であり、最大2回でも変わらなければNOT_TESTEDのままにする。追加転送はReset前の所要時間とUSBの転送履歴を変えるが、armを再実行して5秒の採取窓を更新する。Configuration、alternate、Remote Wakeup、論理Haltの設定値は変更しない。新しい判定前提は通常のPico/Pico 2だけに適用し、RP2 coresの競合試行およびRA4M1の処理には適用しない。既存のBus Reset後の状態・CDC復旧の期待値は変更していない。
+
+検証はRaspberry PiのGo 1.27.4で `go build -o /tmp/t16-pid-precondition-pc ./pc`、`go test ./pc`、`go vet ./pc` が成功した。変更したGoファイルには `gofmt` を適用した。単体試験は初期PID `0x07` が未成立、`0x17`/`0x27`/`0x37` が成立、未成立時の厳格なNOT_TESTED、成立後に再構成PIDが `0x07` 以外ならFAIL、追加エコーの識別子が異なることを確認する。最初のテスト実行ではテスト用再構成標本のstate設定漏れで失敗したため、テストデータを修正して再実行した。ファームウェアは変更しておらず再ビルドしない。実機試験、Git操作、マイコン交換は行っていない。

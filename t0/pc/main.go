@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cdctest/internal/hostusb"
 	"context"
 	"encoding/csv"
 	"errors"
@@ -49,13 +50,13 @@ func discover(port string) (device, error) {
 	for _, p := range paths {
 		d, e := identify("/dev/" + filepath.Base(p))
 		if e == nil {
-			if d.vid == "2e8a" && d.pid == "000a" {
+			if hostusb.Supported(d.vid, d.pid) {
 				candidates = append(candidates, d)
 			}
 		}
 	}
 	if len(candidates) != 1 {
-		return device{}, fmt.Errorf("Pico 2e8a:000a CDC candidates=%d; specify -port after checking USB identity", len(candidates))
+		return device{}, fmt.Errorf("supported CDC candidates=%d; specify -port after checking USB identity", len(candidates))
 	}
 	return candidates[0], nil
 }
@@ -201,7 +202,7 @@ func run() (exit int) {
 	if resolvedPort == "" {
 		resolvedPort = "Unavailable"
 	}
-	if _, err = fmt.Fprintf(f, "# Test ID and Name: %s\n# Purpose: %s\n# Host and Device: Raspberry Pi 3 (Linux ARM64, Go host) -> RP2040 Raspberry Pi Pico (TinyGo, target pico)\n# Test Procedure: %s\n# LED GPIO Assignment: GP14=LED 1; GP15=LED 2; GP26=LED 3; GP27=LED 4; GP28=heartbeat only\n# Heartbeat Behavior: GP28 ON for 500ms, OFF for 500ms, independent of USB CDC\n# Verification Method: %s\n# Test Parameters: count=%d; hold=%s; port=%s; resolved_port=%s\n# Test Start Time: %s\n", testName, purpose, procedure, verification, *count, *hold, strconv.Quote(portLabel), strconv.Quote(resolvedPort), start.Format(time.RFC3339Nano)); err != nil {
+	if _, err = fmt.Fprintf(f, "# Test ID and Name: %s\n# Purpose: %s\n# Host and Device: Raspberry Pi 3 (Linux ARM64, Go host) -> supported TinyGo CDC board (record actual target and scheduler separately)\n# Test Procedure: %s\n# LED GPIO Assignment: GP14=LED 1; GP15=LED 2; GP26=LED 3; GP27=LED 4; GP28=heartbeat only\n# Heartbeat Behavior: GP28 ON for 500ms, OFF for 500ms, independent of USB CDC\n# Verification Method: %s\n# Test Parameters: count=%d; hold=%s; port=%s; resolved_port=%s\n# Test Start Time: %s\n", testName, purpose, procedure, verification, *count, *hold, strconv.Quote(portLabel), strconv.Quote(resolvedPort), start.Format(time.RFC3339Nano)); err != nil {
 		fmt.Fprintln(os.Stderr, "CSV metadata:", err)
 		return 2
 	}

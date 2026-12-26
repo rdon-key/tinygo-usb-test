@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"cdctest/internal/hostusb"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -120,13 +121,13 @@ func discover(port string) (device, error) {
 	for _, p := range paths {
 		d, e := identify("/dev/" + filepath.Base(p))
 		if e == nil {
-			if d.vid == "2e8a" && d.pid == "000a" {
+			if hostusb.Supported(d.vid, d.pid) {
 				candidates = append(candidates, d)
 			}
 		}
 	}
 	if len(candidates) != 1 {
-		return device{}, fmt.Errorf("Pico 2e8a:000a CDC candidates=%d; specify -port after checking USB identity", len(candidates))
+		return device{}, fmt.Errorf("supported CDC candidates=%d; specify -port after checking USB identity", len(candidates))
 	}
 	return candidates[0], nil
 }
@@ -199,7 +200,7 @@ func openDevice(port string) (*link, error) {
 	if e != nil {
 		return nil, e
 	}
-	if d.vid != "2e8a" || d.pid != "000a" {
+	if !hostusb.Supported(d.vid, d.pid) {
 		return nil, fmt.Errorf("unexpected USB identity: %+v", d)
 	}
 	fd, e := openSerial(d.port)
@@ -284,9 +285,9 @@ func ping(ctx context.Context, l *link, seq uint32, n int) error {
 	if r.Kind == 'E' {
 		r.Kind = 'R'
 		if e = checkFrame(r, 'R', 0, seq, n); e != nil {
-			return fmt.Errorf("Pico RX rejection: %w", e)
+			return fmt.Errorf("device RX rejection: %w", e)
 		}
-		return errors.New("Pico reported a protocol error")
+		return errors.New("device reported a protocol error")
 	}
 	if e = checkFrame(r, 'R', 0, seq, n); e != nil {
 		return e
@@ -376,7 +377,7 @@ func run() int {
 			v = []byte("unavailable: " + e.Error())
 		}
 		hashes := map[string]string{}
-		for _, p := range []string{testID + "/pc/main.go", testID + "/pico/main.go"} {
+		for _, p := range []string{testID + "/pc/main.go", testID + "/firmware/main.go"} {
 			b, e := os.ReadFile(p)
 			if e == nil {
 				hashes[p] = fmt.Sprintf("%x", sha256.Sum256(b))
@@ -384,7 +385,7 @@ func run() int {
 				hashes[p] = "unavailable: " + e.Error()
 			}
 		}
-		meta = map[string]any{"test": testID, "start": start.Format(time.RFC3339Nano), "go_version": runtime.Version(), "host": runtime.GOOS + "/" + runtime.GOARCH, "device_expected": "RP2040 Pico", "target_requested": "pico", "tinygo_and_llvm_version": strings.TrimSpace(string(v)), "target": "unknown", "scheduler": "unknown", "firmware_flash_status": "unknown", "parameters": map[string]any{"count": *count, "port": *port, "timeout": timeout.String(), "interval": interval.String(), "options": o}, "source_sha256": hashes, "csv": *csvPath}
+		meta = map[string]any{"test": testID, "start": start.Format(time.RFC3339Nano), "go_version": runtime.Version(), "host": runtime.GOOS + "/" + runtime.GOARCH, "device_expected": "Pico/Pico 2/UNO R4 WiFi", "target_requested": "operator record", "tinygo_and_llvm_version": strings.TrimSpace(string(v)), "target": "unknown", "scheduler": "unknown", "firmware_flash_status": "unknown", "parameters": map[string]any{"count": *count, "port": *port, "timeout": timeout.String(), "interval": interval.String(), "options": o}, "source_sha256": hashes, "csv": *csvPath}
 		b, _ := json.Marshal(meta)
 		if e = os.WriteFile(metaPath, b, 0644); e != nil {
 			say("Metadata error: %v\n", e)
@@ -626,7 +627,7 @@ func loadPower(path string) (powerConfig, string, error) {
 		return c, "", skipped("A non-future verification timestamp and 1..2048 byte measurement/scope evidence are required")
 	}
 	if c.USBConnection != childConnection(c.Hub, c.Port) {
-		return c, "", skipped("Configured Pico connection does not match the explicit hub/port")
+		return c, "", skipped("Configured device connection does not match the explicit hub/port")
 	}
 	return c, fmt.Sprintf("%x", sha256.Sum256(b)), nil
 }
@@ -690,8 +691,8 @@ func preflight(ctx context.Context, o options) error {
 	return e
 }
 func verifyPowerTarget(c powerConfig, d device) error {
-	if d.vid != "2e8a" || d.pid != "000a" || filepath.Base(d.sysPath) != c.USBConnection || d.serial != c.Serial {
-		return skipped(fmt.Sprintf("Pico identity/topology does not match the exclusive power receipt: actual=%+v", d))
+	if !hostusb.Supported(d.vid, d.pid) || filepath.Base(d.sysPath) != c.USBConnection || d.serial != c.Serial {
+		return skipped(fmt.Sprintf("Device identity/topology does not match the exclusive power receipt: actual=%+v", d))
 	}
 	return nil
 }

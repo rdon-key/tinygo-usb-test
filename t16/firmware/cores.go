@@ -10,10 +10,14 @@ import (
 )
 
 const hasCDCWriter = true
-const maxWriterFrames = 16
+const maxWriterFrames = 34 // 544 bytes exceeds the CDC TX ring's 512 bytes.
 
 var workerLive, workerRequested, workerActive atomic.Bool
+var workerStarted atomic.Bool
 var workerCount atomic.Uint32
+var writerStartTick, writerEndTick atomic.Uint32
+var writerStopTick uint32 // USB IRQ owner.
+var writerStopSeen bool   // USB IRQ owner.
 var writerBytes uint16
 var writerShort, writerError bool
 var writerErrorText [32]byte
@@ -24,11 +28,18 @@ func workerProgress() uint32 { return workerCount.Load() }
 func stopWorker()            { workerRequested.Store(false) }
 func workerWriting() bool    { return workerActive.Load() }
 func workerBusy() bool       { return workerLive.Load() }
+func writerTick() uint32     { return uint32(time.Now().UnixNano() / 1000) }
+func recordWriterStop()      { writerStopTick, writerStopSeen = writerTick(), true }
 
 // Only the USB IRQ owner can request a worker, after verifying it is idle.
 func requestWorker() {
 	workerLive.Store(true)
 	workerCount.Store(0)
+	workerStarted.Store(false)
+	writerStartTick.Store(0)
+	writerEndTick.Store(0)
+	writerStopTick = 0
+	writerStopSeen = false
 	workerRequested.Store(true)
 }
 
@@ -37,9 +48,21 @@ func requestWorker() {
 func sendWriterReport(token uint64) {
 	writerReport = [writerReportSize]byte{'T', '1', '6', 'W'}
 	binary.LittleEndian.PutUint64(writerReport[4:], token)
+	if workerWriting() {
+		writerReport[17] = 1
+	}
+	if workerStarted.Load() {
+		writerReport[18] = 1
+	}
+	if writerStopSeen {
+		writerReport[19] = 1
+	}
+	binary.LittleEndian.PutUint32(writerReport[20:], writerStartTick.Load())
+	binary.LittleEndian.PutUint32(writerReport[24:], writerEndTick.Load())
+	binary.LittleEndian.PutUint32(writerReport[28:], writerStopTick)
+	writerReport[13] = byte(workerProgress())
 	if !workerBusy() {
 		writerReport[12] = 1
-		writerReport[13] = byte(workerProgress())
 		binary.LittleEndian.PutUint16(writerReport[14:], writerBytes)
 		if writerShort {
 			writerReport[16] |= 1
@@ -47,7 +70,7 @@ func sendWriterReport(token uint64) {
 		if writerError {
 			writerReport[16] |= 2
 		}
-		copy(writerReport[24:], writerErrorText[:])
+		copy(writerReport[32:], writerErrorText[:24])
 	}
 	machine.SendUSBInPacket(0, writerReport[:])
 }
@@ -57,30 +80,28 @@ func runWorker(token uint64) {
 	defer workerLive.Store(false)
 	writerBytes, writerShort, writerError = 0, false, false
 	writerErrorText = [32]byte{}
-	var frame [16]byte
-	binary.LittleEndian.PutUint64(frame[:], token)
-	copy(frame[8:], "CORE1 TX")
-	deadline := time.Now().Add(500 * time.Millisecond)
-	// Limit our contribution to the 512-byte CDC TX ring even if the host
-	// stops issuing IN requests. A Write already entered is not cancellable.
-	for i := 0; i < maxWriterFrames && workerRequested.Load() && time.Now().Before(deadline); i++ {
-		workerActive.Store(true)
-		n, err := machine.Serial.Write(frame[:])
-		workerActive.Store(false)
-		workerCount.Add(1)
-		if n >= 0 && n <= len(frame) {
-			writerBytes += uint16(n)
-		}
-		writerShort = n != len(frame)
-		writerError = err != nil
-		if err != nil {
-			copy(writerErrorText[:], err.Error())
-		}
-		if writerShort || writerError {
-			return
-		}
-		if i+1 < maxWriterFrames {
-			time.Sleep(500 * time.Microsecond)
-		}
+	if !workerRequested.Load() {
+		return
+	}
+	var payload [maxWriterFrames * 16]byte
+	for i := 0; i < maxWriterFrames; i++ {
+		frame := payload[i*16 : (i+1)*16]
+		binary.LittleEndian.PutUint64(frame, token)
+		copy(frame[8:], "CORE1 TX")
+	}
+	writerStartTick.Store(writerTick())
+	workerStarted.Store(true)
+	workerActive.Store(true)
+	n, err := machine.Serial.Write(payload[:])
+	workerActive.Store(false)
+	writerEndTick.Store(writerTick())
+	workerCount.Store(1)
+	if n >= 0 && n <= len(payload) {
+		writerBytes = uint16(n)
+	}
+	writerShort = n != len(payload)
+	writerError = err != nil
+	if err != nil {
+		copy(writerErrorText[:], err.Error())
 	}
 }

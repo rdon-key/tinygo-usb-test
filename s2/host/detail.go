@@ -20,6 +20,15 @@ type analysis struct {
 	changes               []change
 }
 
+func analyzeCaptured(sent, received []byte, overflow int) analysis {
+	// A smaller board may retain only the prefix of the received stream.
+	// The reported overflow is a capture limit, not evidence of data loss.
+	if overflow > 0 && len(sent) > len(received) {
+		sent = sent[:len(received)]
+	}
+	return analyze(sent, received)
+}
+
 // Anchors are accepted only when the eight-byte sequence is unique in both
 // remaining inputs. Unmatched regions are hypotheses, not proven edits.
 func analyze(sent, received []byte) analysis {
@@ -127,7 +136,7 @@ func getDetail(p io.ReadWriter, sent []byte, total int) error {
 		return err
 	}
 	fmt.Printf("Capture    : %d bytes, overflow %d bytes\nFiles      : s2-sent.bin, s2-received.bin\n", n, overflow)
-	a := analyze(sent, received)
+	a := analyzeCaptured(sent, received, overflow)
 	fmt.Printf("Prefix     : %d\nSuffix     : %d\nFirst difference: %d (-1 means none)\n", a.prefix, a.suffix, a.first)
 	for _, c := range a.changes {
 		kind := "replacement or mixed edits"

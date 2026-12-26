@@ -33,3 +33,13 @@ func TestAnalyze(t *testing.T) {
 		})
 	}
 }
+
+func TestAnalyzeCapturedOverflow(t *testing.T) {
+	sent := []byte{1, 2, 3, 4, 5}
+	if a := analyzeCaptured(sent, sent[:3], 2); a.first != -1 {
+		t.Fatalf("capture truncation reported as a mismatch: %+v", a)
+	}
+	if a := analyzeCaptured(sent, sent[:3], 0); a.first != 3 {
+		t.Fatalf("actual short reception was hidden: %+v", a)
+	}
+}

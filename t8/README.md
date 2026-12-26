@@ -20,7 +20,7 @@ to its CDC port, or omit `-port` to auto-select a sole matching Pico.
 
 ```sh
 mkdir -p build
-tinygo build -target=pico -scheduler=tasks -o build/t8-pico.uf2 ./t8/pico/main.go
+tinygo build -target=pico -scheduler=tasks -o build/t8-pico.uf2 ./t8/firmware/main.go
 go build -o build/t8-pc ./t8/pc/main.go
 ./build/t8-pc -port "$PORT" -count 2
 ```

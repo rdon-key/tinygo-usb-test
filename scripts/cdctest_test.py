@@ -20,7 +20,7 @@ class LauncherTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for case in sorted({'t0', 't1', test}):
-                for kind in ('pc', 'pico'):
+                for kind in ('pc', 'firmware'):
                     (root / case / kind).mkdir(parents=True)
                     (root / case / kind / 'main.go').write_text('package main')
             calls = []
@@ -67,7 +67,7 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(waits, 1)
         self.assertEqual(metadata['firmware']['scheduler'], 'cores')
         self.assertIn('/dev/ttyACM8', calls[-1][0])
-        self.assertEqual(calls[-1][1]['CDCTEST_METADATA'].split('/')[-1], 'metadata.json')
+        self.assertEqual(Path(calls[-1][1]['CDCTEST_METADATA']).name, 'metadata.json')
 
     def test_run_never_assumes_firmware_scheduler(self):
         code, calls, metadata, waits = self.scenario('run')

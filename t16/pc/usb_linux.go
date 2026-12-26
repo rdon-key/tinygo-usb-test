@@ -12,7 +12,8 @@ import (
 	"unsafe"
 )
 
-const transferTimeout = 1500 // milliseconds
+const transferTimeout = 1500   // milliseconds
+const cdcBulkInPacketSize = 64 // Checked against the T16 endpoint descriptor.
 
 type usbError struct {
 	op   string
@@ -112,9 +113,13 @@ func (d *device) alternate(iface, alt int) error {
 }
 
 func (d *device) control(op string, kind, req uint8, value, index uint16, data []byte) (int, error) {
+	return d.controlWithin(op, kind, req, value, index, data, transferTimeout)
+}
+
+func (d *device) controlWithin(op string, kind, req uint8, value, index uint16, data []byte, milliseconds int) (int, error) {
 	rc := C.libusb_control_transfer(d.handle, C.uint8_t(kind), C.uint8_t(req),
 		C.uint16_t(value), C.uint16_t(index), (*C.uchar)(unsafe.Pointer(unsafe.SliceData(data))),
-		C.uint16_t(len(data)), transferTimeout)
+		C.uint16_t(len(data)), C.uint(milliseconds))
 	if rc < 0 {
 		return 0, usbError{op, rc}
 	}
@@ -125,12 +130,21 @@ func (d *device) bulk(ep byte, data []byte) (int, error) {
 	return d.bulkWithin(ep, data, transferTimeout)
 }
 
+func (d *device) readCDC(packet *[cdcBulkInPacketSize]byte, milliseconds int) (int, error) {
+	return d.bulkWithin(0x82, packet[:], milliseconds)
+}
+
 func (d *device) bulkWithin(ep byte, data []byte, milliseconds int) (int, error) {
 	var n C.int
 	rc := C.libusb_bulk_transfer(d.handle, C.uchar(ep), (*C.uchar)(&data[0]),
 		C.int(len(data)), &n, C.uint(milliseconds))
 	if rc < 0 {
-		return int(n), usbError{fmt.Sprintf("bulk 0x%02x (%d/%d bytes)", ep, n, len(data)), rc}
+		err := usbError{fmt.Sprintf("bulk 0x%02x (%d/%d bytes)", ep, n, len(data)), rc}
+		if rc == C.LIBUSB_ERROR_OVERFLOW {
+			// libusb does not guarantee the data or length on overflow.
+			return 0, err
+		}
+		return int(n), err
 	}
 	return int(n), nil
 }

@@ -171,7 +171,7 @@ Artifacts: build/<test>-<scheduler>.uf2; <test>/results/<unique-run>/metadata.js
                     parameters=params, enumeration_timeout_seconds=enum_timeout,
                     firmware=dict(status='unknown', target='unknown', scheduler='unknown', tinygo_version='unknown'),
                     source_sha256={str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
-                                   for p in (ROOT / test / 'pico/main.go', ROOT / test / 'pc/main.go')},
+                                   for p in (ROOT / test / 'firmware/main.go', ROOT / test / 'pc/main.go')},
                     csv=str(run_dir / 'results.csv'))
 
     def save():
@@ -207,12 +207,12 @@ Artifacts: build/<test>-<scheduler>.uf2; <test>/results/<unique-run>/metadata.js
                     commands.run(['go', 'build', '-o', str(host), f'{test}/pc/main.go'])
                 if action == 'build':
                     commands.run(['tinygo', 'build', '-target=pico', f'-scheduler={scheduler}',
-                                  '-o', str(build / f'{test}-{scheduler}.uf2'), f'{test}/pico/main.go'])
+                                  '-o', str(build / f'{test}-{scheduler}.uf2'), f'{test}/firmware/main.go'])
                 if action in ('flash', 'test'):
                     before = flash_target(port)
                     metadata['usb_before_flash'] = before
                     argv = ['tinygo', 'flash', '-target=pico', f'-scheduler={scheduler}',
-                            f"-port={before['port']}", f'{test}/pico/main.go']
+                            f"-port={before['port']}", f'{test}/firmware/main.go']
                     metadata['flash_command'] = argv
                     metadata['flash_start'] = now()
                     metadata['firmware']['status'] = 'flash_attempted'

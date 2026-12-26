@@ -22,7 +22,7 @@ Complete the [physical power checks](#physical-power-verification-is-required) b
 
 ```sh
 mkdir -p build
-tinygo build -target=pico -scheduler=tasks -o build/t11-pico.uf2 ./t11/pico/main.go
+tinygo build -target=pico -scheduler=tasks -o build/t11-pico.uf2 ./t11/firmware/main.go
 go build -o build/t11-pc ./t11/pc/main.go
 ./build/t11-pc -port "$PORT" -count 2 -power-config t11/power-config.json
 ```

@@ -156,3 +156,43 @@ TinyGo の既存 CDC 状態共有、実際の USB 送信とリセットの重な
 - `firmware/main.go`、`rp2.go`、`rp2040.go`、`rp2350.go`、`ra4m1.go` を照合した。ハードウェア状態は読み出しだけ。通常試行の内部状態は core 0 の main と IRQ に限定し、競合試行中は非 EP0 DPRAM と PID を採取しない。arm ごとにスロットを初期化し、ホストが protocol version・nonce・slot・layout・mode を照合する。
 - `firmware/cores.go`、`tasks.go` を確認した。最終 Write 統計は core 1 が新規起動時に初期化し、書き込みが完了してから atomic busy を解除する。core 0 は busy 解除を読んだ後にだけ累積値にアクセスする。同一 IRQ の途中で別試行の起動要求は入らない。試験用の停止処理は atomic による次回投入の抑止までで、進行中の Write を中断しない。TinyGo 内の CDC 状態共有や同期ポートリセットの無期限待機の可能性は残る。
 - `pc/main.go`、`trial.go`、`usb_linux.go`、`evidence_test.go` を確認した。ハンドルは単一のホスト実行経路が所有し、必要時は同じ物理ポートで再取得する。既知 writer フレームと新エコーの受信は一つの期限を共有する。通常試行の判定、競合観測、試行継続可否を分けて扱う。強制リセットや実機上での確認は今回行っていない。
+
+## T16 競合試験の Bulk IN overflow
+
+- **ホスト受信バッファの不足を確認した。** 旧 `readStressEcho` は 16 B の試験フレームの未充填部分を `bulkWithin` に渡しており、libusb の受信要求が最大 16 B、途中まで受信していればそれ未満だった。競合時の Reset 前の最初の writer フレームと通常エコーも、16 B の配列を直接 Bulk IN に渡していた。対象 CDC Bulk IN `0x82` の `wMaxPacketSize` は 64 B。TinyGo の `src/machine/usb/cdc/usbcdc.go` の `sendFromRing` はリング上の連続データを最大 USB パケットサイズまで取り出すため、16 B ごとの `Write` 境界は USB パケット境界にならない。 [ホスト試験](pc/trial.go) · [libusb の Bulk 転送と overflow](https://libusb.sourceforge.io/api-1.0/libusb_packetoverflow.html)
+- **実測との対応。** 2026-12-26 の試験では writer が Reset 前に 4 回、計 64 B の Write から復帰し、ホストは 16 B を 1 フレーム受信した。その後の 16 B の Bulk IN 要求で `LIBUSB_ERROR_OVERFLOW (-8)` が発生した。残留フレームをまとめたパケットなら旧バッファを超え得る。受信要求が USB パケットの倍数に揃っていなかったという試験側の欠陥は静的に確認できるが、失敗したパケットの実長と内容はバスキャプチャがなく未確認。overflow 時の libusb の報告長はパケット長の証拠に使えない。 [予備試験報告](REPORT.md) · [libusb の Bulk 転送と overflow](https://libusb.sourceforge.io/api-1.0/libusb_packetoverflow.html)
+- **判定境界。** 構成記述子で 64 B を確認し、Bulk IN は常に 64 B の受信領域を使用する。16 B の組み立ては別層で行い、同じ転送の複数フレームと、後続転送で完成する端数を保持する。競合時の Reset 前は、既に受信したチャンク内の全 writer フレームを確認して数える。端数があれば同じ期限内に完成させ、旧側の端数を Reset 後に引き継がない。Reset 後は writer の最終報告回数から Reset 前の受信回数を引いた上限を適用し、nonce と期待した新エコーを照合する。同じチャンクでエコーの後ろに受信済みの余剰データがあれば記録して FAIL とし、確認後に余分な Bulk IN は発行しない。 [フレーム判定](pc/trial.go)
+- **時間とエラー。** 通常エコー、Reset 前の writer 受信、Reset 後のエコーで、各受信フェーズの 1.5 秒を全チャンクで共有する。Reset 前に必要な writer フレームと境界が期限内に成立しなければ NOT_TESTED。Reset 後のエコー期限超過は TIMEOUT。未知フレームは Reset 前なら前提を検証できない ERROR、Reset 後なら試験データ不一致の FAIL。途中の転送エラーは受信済みデータから PASS に読み替えない。通常の受信チャンクとエラー時に確実に得られた部分データは観測欄に記録し、overflow 時の不確かなデータは判定に使わない。 [libusb の同期 I/O](https://libusb.sourceforge.io/api-1.0/group__libusb__syncio.html)
+
+## 2026-12-26 競合成立 0/20 を受けた試験方式の再レビュー
+
+過去 2 回の 10 試行 CSV では、各試行の最初の writer フレームをリセット前に 1 件受け取った後、試験用 class stop callback までに 2〜7 回の 16 B Write が復帰していた。callback における Write 進行中マーカーは 20/20 回で false。ホストの同期 `libusb_reset_device` 呼び出しは 161〜180 ms だったが、これは OS の構成復元を含む全体時間であり、リセット指示から callback までの遅延として使えない。個々の Write 所要時間も未計測。旧方式は 500 µs 間隔の 16 B Write を最大 16 回、合計 256 B に制限するため、TinyGo の 512 B TX リング単独では空き待ちを強制できなかった。 [旧予備試験](REPORT.md) · [CDC Write](../../tinygo/src/machine/usb/cdc/usbcdc.go)
+
+### 新方式の静的確認
+
+| 観点 | 根拠と結論 |
+| --- | --- |
+| 競合窓 | 34 個の nonce 付き 16 B フレームを 544 B の単一 Write に渡す。ホストは writer 起動後の Bulk IN を停止し、EP0 status の `started && active && calls==0` を 2 ms 以上離して 2 回確認してからポートリセットを発行する。リングが空なら 512 B を投入後に残り 32 B の空きを待つ。物理的な IN トークンやリング空き量は直接採取しないため、ブロック箇所の成立は推論である。 |
+| コア間同期 | core 1 の開始・終了 tick と active bit は 32 bit atomic で公開し、core 0 の USB IRQ が読み出す。core 0 の callback tick と標本は同じ core 0 で扱う。終了後の Write 戻り値とエラーは `workerLive=false` の atomic 公開後だけ読む。RP2 runtime の tick は起動後の共通ハードウェアタイマーをマイクロ秒で読み、uint32 に縮めた値は約 71.6 分で一周するため、5 秒以下の区間だけを減算で比較する。ホストの壁時計とは同期しない。 |
+| 計測時点と偽判定 | `writerStartTick` は Write 呼び出し直前、`writerEndTick` は戻り直後。`writerStopTick` は CDC 本体の stop 後に走る試験用 callback で採取する。callback の tick と active 読取りは別命令なので、ごく近接した境界では重なりを取り逃す可能性がある。PASS は active bit と tick 区間の双方を要求する。内部 lock、DPRAM、実際の USB バス転送との競合を示す判定値は作らず、観測欄に NOT_TESTED と明記する。 |
+| 復旧と背圧 | TinyGo の CDC stop は TX ring を保持し、再構成時の reset callback が TX pump を再開する。ホストが writer 終了を先に待つとリング満杯のまま停止するため、再構成後は 64 B Bulk IN を読みつつ EP0 status で終了を確認する。最初の status が終了済みなら旧データを後段のエコー照合で識別する。読んだフレームの端数は同じ reader に保持し、新エコーまで渡す。 |
+| 上限と分類 | writer の寄与は 544 B、旧フレームは最大 34 件。復旧の旧データ受信・writer 状態確認・新エコーは同じ 2 秒 deadline を使用する。未知のフレームと送信数超過は FAIL、転送・状態取得の期限超過は TIMEOUT、不正な診断形式は ERROR。同期 libusb reset 自体にはキャンセル可能な期限がない。前提の active が成立しない場合は reset を発行せず NOT_TESTED、writer が残り得るため次の試行へは進まない。 |
+| 通常試験と残存範囲 | `-cdc-tx-reset` なしでは writer は起動せず、通常の 16 B エコーと状態判定を使用する。RA4M1 と tasks は同じ経路。別試行 nonce と既知フレームの照合を維持する。CDC 内部のクリティカル区間と Bus Reset の厳密な重なりには TinyGo 内部トレースまたは同期外部計測が必要で、今回の試験だけでは検証できない。 |
+
+この節は変更後の**静的**評価である。新方式の競合成立率、リセット中の CDC Writer の実際の帰結、回復成功率は実機未測定。元の 20 試行と記録は変更していない。
+
+時刻基準は [RP2 runtime](../../tinygo/src/runtime/runtime_rp2.go) と [RP2 timer](../../tinygo/src/machine/machine_rp2_timer.go) を参照した。
+
+## 2026-12-26 PID事前条件修正の静的レビュー
+
+RP2040の正式反復2試行目はslot 0の内部PIDが `0x07` で、従来の「Reset前にbulk PID bit `0x30` が立つ」前提を満たさなかった。単一のbaselineエコーだけでは連続試行の開始状態によって非初期値を保証できない。今回のホスト修正は、通常のCDCエコーと再arm後のslot 0でこの前提を確認する。PIDレジスタの直接操作や事後判定の緩和はない。
+
+| 観点 | 静的結論 |
+| --- | --- |
+| 偽PASS | PID事前条件が成立しないままResetへ進まない。エコーは試行nonceと追加回数ごとに異なるタグを含み、OUT長とIN完全一致が必要。再構成PIDは従来どおり `0x07` を要求する。 |
+| 偽FAIL・観測不能 | 最大2件の追加転送でもPID bitが変わらない場合はNOT_TESTED。USB転送エラーや不一致は既存の分類に従い、PID値の未成立をTinyGoのFAILに変換しない。 |
+| 採取・試行間状態 | 診断armの最終ワードはslot 0を固定する。追加エコー後に再armすると同じnonceの旧slotを消して新slotを採取する。最終標本のPIDで前提を判断する。新しい試行は独立したnonceを使う。 |
+| 他の状態と時間 | エコーは構成済みCDC bulkに限定し、Interface/Remote Wakeup/論理Haltの制御要求を再送しない。追加転送はReset前のタイミングとPID履歴を意図的に変えるため、通常試験の刺激条件として記録する。再armにより5秒の観測窓を更新する。 |
+| 適用範囲 | Pico/Pico 2の通常試行のみ。cores競合試行のwriter窓、RA4M1のpipe診断、Default標本、再構成後の通信判定は変更しない。 |
+
+コード上の回数上限、同一試行の再arm、転送結果の確認を静的に確認し、ホストのビルド・単体試験・vetでコンパイルと判定条件を確認した。ハードウェア上で追加エコーが確実に内部PIDを変える頻度と、タイミングへの影響は未測定。実機試験は行っていない。

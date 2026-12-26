@@ -36,8 +36,8 @@ TinyGo revision `9065448c`.
 From the repository root, build the firmware for the selected board.
 
 ```sh
-(cd t13 && tinygo build -target=pico -serial=none -scheduler=tasks -o t13-pico.uf2 ./pico)
-(cd t13 && tinygo build -target=arduino-uno-r4-wifi -serial=usb -scheduler=tasks -o t13-ra4m1.bin ./ra4m1)
+(cd t13 && tinygo build -target=pico -serial=none -scheduler=tasks -o t13-pico.uf2 ./firmware)
+(cd t13 && tinygo build -target=arduino-uno-r4-wifi -serial=usb -scheduler=tasks -o t13-ra4m1.bin ./firmware)
 ```
 
 If the firmware build machine is separate, copy the firmware into `t13/`
