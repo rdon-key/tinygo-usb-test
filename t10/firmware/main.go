@@ -74,23 +74,18 @@ func decode(b []byte) (frame, error) {
 	return f, nil
 }
 
-const activeHigh = true
-
 func setup() {
-	for _, p := range [...]machine.Pin{testboard.LED14, testboard.LED15, testboard.LED26, testboard.LED27, testboard.Heartbeat} {
-		p.Configure(machine.PinConfig{Mode: machine.PinOutput})
-		p.Set(!activeHigh)
-	}
+	testboard.Init()
 	go func() {
 		for {
-			testboard.Heartbeat.Set(activeHigh)
+			testboard.Set(testboard.Heartbeat, true)
 			time.Sleep(500 * time.Millisecond)
-			testboard.Heartbeat.Set(!activeHigh)
+			testboard.Set(testboard.Heartbeat, false)
 			time.Sleep(500 * time.Millisecond)
 		}
 	}()
 }
-func fail() { testboard.LED27.Set(activeHigh) }
+func fail() { testboard.Set(testboard.LED27, true) }
 
 // Firmware has fixed input storage and one reader. USB Write cannot be cancelled by this API.
 func receive() (frame, bool) {
@@ -213,7 +208,7 @@ func stream(round uint32) {
 }
 func background() {
 	defer backgroundReturned.Store(1)
-	testboard.LED26.Set(activeHigh)
+	testboard.Set(testboard.LED26, true)
 	var x uint32
 	for txStop.Load() == 0 {
 		for j := 0; j < 4096; j++ {
@@ -224,7 +219,7 @@ func background() {
 		backgroundObserved.Store(1)
 		runtime.Gosched()
 	}
-	testboard.LED26.Set(!activeHigh)
+	testboard.Set(testboard.LED26, false)
 }
 func main() {
 	setup()
@@ -255,10 +250,10 @@ func main() {
 			transitionDone.Store(0)
 			txStop.Store(0)
 			rxFrames.Store(0)
-			testboard.LED14.Set(activeHigh)
+			testboard.Set(testboard.LED14, true)
 			if deviceTX {
 				txReturned.Store(0)
-				testboard.LED15.Set(activeHigh)
+				testboard.Set(testboard.LED15, true)
 				go stream(f.Seq)
 			}
 			if schedulerWork {
@@ -313,8 +308,8 @@ func main() {
 				binary.LittleEndian.PutUint32(s.Data[12:16], rxFrames.Load())
 				send(s)
 				active.Store(0)
-				testboard.LED14.Set(!activeHigh)
-				testboard.LED15.Set(!activeHigh)
+				testboard.Set(testboard.LED14, false)
+				testboard.Set(testboard.LED15, false)
 			} else {
 				echo(f)
 			}

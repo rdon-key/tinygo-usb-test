@@ -9,7 +9,7 @@ import (
 )
 
 func main() {
-	firmware.Run(machine.GP28, func() {
+	firmware.Run(func() {
 		// -serial=none leaves USB unconfigured until the T13 descriptors are ready.
 		machine.USBDev.Configure(machine.UARTConfig{})
 	})

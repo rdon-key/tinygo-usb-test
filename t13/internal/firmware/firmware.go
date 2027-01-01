@@ -3,6 +3,7 @@
 package firmware
 
 import (
+	"cdctest/internal/testboard"
 	"cdctest/t13/internal/protocol"
 	"machine"
 	"machine/usb"
@@ -50,8 +51,8 @@ func setup(s usb.Setup) bool {
 }
 
 // Run starts the T13 USB device and toggles the board's heartbeat LED.
-func Run(heartbeat machine.Pin, connect func()) {
-	heartbeat.Configure(machine.PinConfig{Mode: machine.PinOutput})
+func Run(connect func()) {
+	testboard.InitHeartbeat()
 	usb.VendorID = protocol.VendorID
 	usb.ProductID = protocol.ProductID
 	usb.Product = protocol.Product
@@ -63,7 +64,7 @@ func Run(heartbeat machine.Pin, connect func()) {
 	connect()
 
 	for on := true; ; on = !on {
-		heartbeat.Set(on)
+		testboard.Set(testboard.Heartbeat, on)
 		time.Sleep(500 * time.Millisecond)
 	}
 }

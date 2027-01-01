@@ -8,7 +8,8 @@ batch_data="$batch_root/scripts/batch-data.py"
 batch_usage() {
     cat <<'EOF'
 Options: --count N (default 5) --port BUS-PORT --artifacts DIR --hosts DIR
-         --mount DIR (RP2 BOOTSEL volume) --bossac FILE --boot-port TTY (RA4M1)
+         --mount DIR (RP2 BOOTSEL volume) --auto-flash (RP2 only)
+         --bossac FILE --boot-port TTY (RA4M1)
          --power-config FILE (verified T11 receipt) --revision TEXT (T15 build)
          --sudo-libusb --results DIR --resume DIR
          --dry-run
@@ -146,7 +147,31 @@ batch_confirm() {
 }
 
 batch_flash() {
-    local binary=$1 boot_id info source block_path
+    local binary=$1 expected_id=${2:-} current_id=${3:-${2:-}} boot_id info source block_path
+    local mode=${batch_flash_mode:-manual} expected_boot tty deadline
+    if [[ $mode == auto ]]; then
+        [[ $batch_port =~ ^[0-9]+-[0-9]+(\.[0-9]+)*$ && -n $batch_mount && -r $binary && -n $expected_id ]] || {
+            echo 'Auto flash requires a physical port, mount path, readable UF2 and expected runtime ID' >&2; return 1;
+        }
+        case $batch_mcu in
+            rp2040) expected_boot='2e8a 0003' ;;
+            rp2350) expected_boot='2e8a 000f' ;;
+            *) echo 'Auto flash is only supported on RP2' >&2; return 1 ;;
+        esac
+        boot_id=$(batch_usb_id) || { echo 'No device on the selected USB port' >&2; return 1; }
+        if [[ $boot_id != "$expected_boot" ]]; then
+            [[ $boot_id == "$current_id" ]] || { echo "Unexpected device on $batch_port: $boot_id" >&2; return 1; }
+            tty=$(batch_serial) || { echo 'Target CDC port missing or inaccessible' >&2; return 1; }
+            batch_tty_on_port "$tty" && [[ $(batch_usb_id) == "$current_id" ]] || return 1
+            timeout 5s stty -F "$tty" 1200 hupcl || { echo '1200-baud BOOTSEL request failed' >&2; return 1; }
+            batch_wait_id "$expected_boot" || return 1
+        fi
+        deadline=$((SECONDS+20))
+        until [[ $(findmnt -n -o TARGET -M "$batch_mount") == "$(realpath -m "$batch_mount")" && -r $batch_mount/INFO_UF2.TXT ]]; do
+            (( SECONDS < deadline )) || { echo "BOOTSEL mount timeout: $batch_mount" >&2; return 1; }
+            sleep 1
+        done
+    fi
     batch_before_devnum=''
     if [[ $batch_mcu == ra4m1 ]]; then
         batch_confirm "Double-reset the identified UNO on $batch_port; bootloader tty $batch_boot_port" || return 1
@@ -157,7 +182,9 @@ batch_flash() {
         timeout 10s "$batch_bossac" "--port=$batch_boot_port" -U -i || return 1
         timeout 60s "$batch_bossac" "--port=$batch_boot_port" -U -e -w "$binary" -R || return 1
     else
-        batch_confirm "Put the identified $batch_mcu on $batch_port into BOOTSEL and mount $batch_mount" || return 1
+        if [[ $mode != auto ]]; then
+            batch_confirm "Put the identified $batch_mcu on $batch_port into BOOTSEL and mount $batch_mount" || return 1
+        fi
         boot_id=$(batch_usb_id) || return 1
         [[ $boot_id == '2e8a 0003' || $boot_id == '2e8a 000f' ]] || { echo "Unexpected BOOTSEL USB ID: $boot_id" >&2; return 1; }
         info="$batch_mount/INFO_UF2.TXT"
@@ -174,7 +201,20 @@ batch_flash() {
             grep -Eiq '^Board-ID:.*RP2350' "$info" || return 1
             [[ $boot_id == '2e8a 000f' ]] || return 1
         fi
-        cp -- "$binary" "$batch_mount/" || return 1
+        if [[ $mode == auto ]]; then
+            [[ $(batch_usb_id) == "$expected_boot" && $(findmnt -n -o SOURCE -M "$batch_mount") == "$source" ]] || {
+                echo 'BOOTSEL device or mount changed before copy' >&2; return 1;
+            }
+            timeout 20s cp -- "$binary" "$batch_mount/" || { echo 'UF2 copy failed or timed out' >&2; return 1; }
+            if findmnt -n -M "$batch_mount" >/dev/null; then
+                timeout 20s sync -f "$batch_mount" || ! findmnt -n -M "$batch_mount" >/dev/null || {
+                    echo 'UF2 flush failed or timed out' >&2; return 1;
+                }
+            fi
+            batch_wait_id "$expected_id" || return 1
+        else
+            cp -- "$binary" "$batch_mount/" || return 1
+        fi
     fi
     return 0
 }
@@ -247,9 +287,10 @@ PY
 
 batch_main() {
     local option test sched mode key output serial start end elapsed rc verdict command log reason
+    local runtime_id='' expected_id flash_config=''
     batch_count=5 batch_port='' batch_artifacts="$batch_root/build/all91-20261226-192930" batch_hosts="$batch_root/build"
     batch_mount='' batch_bossac='' batch_boot_port='' batch_power='' batch_revision='' batch_sudo=0 batch_results="$batch_root/results/batch"
-    batch_resume='' batch_dry=0
+    batch_resume='' batch_dry=0 batch_flash_mode=manual
     while (( $# )); do
         option=$1; shift
         case $option in
@@ -258,6 +299,7 @@ batch_main() {
             --artifacts) batch_artifacts=${1:?}; shift ;;
             --hosts) batch_hosts=${1:?}; shift ;;
             --mount) batch_mount=${1:?}; shift ;;
+            --auto-flash) batch_flash_mode=auto ;;
             --bossac) batch_bossac=${1:?}; shift ;;
             --boot-port) batch_boot_port=${1:?}; shift ;;
             --power-config) batch_power=${1:?}; shift ;;
@@ -296,10 +338,11 @@ batch_main() {
     for option in python3 sha256sum udevadm timeout realpath findmnt seq tee cp readlink grep mktemp; do command -v "$option" >/dev/null || { echo "Missing $option" >&2; return 2; }; done
     [[ -r $batch_artifacts/results.json ]] || { echo 'Missing firmware results.json' >&2; return 2; }
     if [[ $batch_mcu == ra4m1 ]]; then
+        [[ $batch_flash_mode != auto ]] || { echo '--auto-flash is only supported on RP2' >&2; return 2; }
         [[ -x $batch_bossac && -n $batch_boot_port ]] || { echo 'RA4M1 needs --bossac and --boot-port' >&2; return 2; }
         [[ -n $batch_revision ]] || { echo 'RA4M1 T15 needs --revision from the actual TinyGo build' >&2; return 2; }
     else
-        [[ -d $batch_mount ]] || { echo 'RP2 needs verified --mount' >&2; return 2; }
+        [[ -n $batch_mount && ( $batch_flash_mode == auto || -d $batch_mount ) ]] || { echo 'RP2 needs --mount' >&2; return 2; }
     fi
     batch_t11_ready=0
     batch_power_ready && batch_t11_ready=1
@@ -318,15 +361,16 @@ batch_main() {
         [[ $batch_manifest == '-' ]] || { manifest_sha=$(sha256sum "$batch_manifest"); manifest_sha=${manifest_sha%% *}; }
         fingerprints+="$test/$sched $batch_sha $host_sha $manifest_sha"$'\n'
     done < <(batch_inventory)
+    [[ $batch_flash_mode != auto ]] || flash_config='|auto'
     if [[ -n $batch_resume ]]; then
         batch_run=$(realpath -m "$batch_resume")
         [[ -f $batch_run/config.txt && -f $batch_run/units.csv && -f $batch_run/build-fingerprints.tsv ]] || { echo 'Invalid resume directory' >&2; return 2; }
-        [[ $(<"$batch_run/config.txt") == "$batch_mcu|$batch_count|$batch_port|$batch_artifacts|$batch_hosts|$batch_mount|$batch_bossac|$batch_boot_port|$batch_power|$power_sha|$batch_revision|$batch_sudo" ]] || { echo 'Resume configuration mismatch' >&2; return 2; }
+        [[ $(<"$batch_run/config.txt") == "$batch_mcu|$batch_count|$batch_port|$batch_artifacts|$batch_hosts|$batch_mount|$batch_bossac|$batch_boot_port|$batch_power|$power_sha|$batch_revision|$batch_sudo$flash_config" ]] || { echo 'Resume configuration mismatch' >&2; return 2; }
         [[ $(<"$batch_run/build-fingerprints.tsv") == "${fingerprints%$'\n'}" ]] || { echo 'Resume artifact or host hash mismatch' >&2; return 2; }
     else
         mkdir -p "$batch_results" || return 2
         batch_run=$(mktemp -d "$batch_results/${batch_mcu}-$(date +%Y%m%dT%H%M%S)-XXXXXX") || return 2
-        printf '%s\n' "$batch_mcu|$batch_count|$batch_port|$batch_artifacts|$batch_hosts|$batch_mount|$batch_bossac|$batch_boot_port|$batch_power|$power_sha|$batch_revision|$batch_sudo" > "$batch_run/config.txt"
+        printf '%s\n' "$batch_mcu|$batch_count|$batch_port|$batch_artifacts|$batch_hosts|$batch_mount|$batch_bossac|$batch_boot_port|$batch_power|$power_sha|$batch_revision|$batch_sudo$flash_config" > "$batch_run/config.txt"
         printf '%s' "$fingerprints" > "$batch_run/build-fingerprints.tsv"
         batch_now > "$batch_run/run-start.txt"
         printf '%s\n' 'key,mcu,test,scheduler,mode,firmware_sha256,command,count,outcome,start,end,elapsed_seconds,log,reason' > "$batch_run/units.csv"
@@ -355,11 +399,13 @@ batch_main() {
             else
                 batch_artifact "$test" "$sched" || return 2
                 echo "[$((completed+1))/$total] $batch_mcu $test/$sched/$mode count=$batch_count elapsed=$((SECONDS-begin))s"
-                if ! batch_flash "$batch_binary" 2>&1 | tee "$output/flash.log"; then
+                expected_id=$(batch_expected_id "$test")
+                if ! batch_flash "$batch_binary" "$expected_id" "${runtime_id:-$expected_id}" 2>&1 | tee "$output/flash.log"; then
                     verdict=ERROR reason='flash/bootloader identification failed'; command='flash'; cp -- "$output/flash.log" "$log"
-                elif ! batch_wait_id "$(batch_expected_id "$test")" > "$output/enumeration.log" 2>&1; then
+                elif [[ $batch_flash_mode != auto ]] && ! batch_wait_id "$expected_id" > "$output/enumeration.log" 2>&1; then
                     verdict=TIMEOUT reason='runtime USB enumeration timed out'; command='enumeration'; cp -- "$output/enumeration.log" "$log"
                 else
+                    runtime_id=$expected_id
                     serial=''
                     if [[ $test != t13 && $test != t14 && $test != t15 && $test != t16 ]]; then
                         serial=$(batch_serial) || { verdict=ERROR; reason='CDC tty missing or lacks read/write access'; }

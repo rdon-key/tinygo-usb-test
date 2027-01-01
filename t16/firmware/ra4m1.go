@@ -5,13 +5,10 @@ package main
 import (
 	"device/renesas"
 	"encoding/binary"
-	"machine"
 )
 
 //go:extern machine.usbPipeUsed
 var pipeUsed [10]bool
-
-func heartbeatPin() machine.Pin { return machine.LED }
 
 func deviceState() byte { return byte(renesas.USBFS.INTSTS0.Get() >> 4 & 7) }
 func controllerDefault() bool {

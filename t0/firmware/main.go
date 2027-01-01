@@ -2,22 +2,17 @@ package main
 
 import (
 	"cdctest/internal/testboard"
-	"machine"
 	"machine/usb/cdc"
 	"time"
 )
 
-const activeHigh = true // Verify LED polarity and current-limiting resistors.
-
-func setLED(pin machine.Pin, on bool) { pin.Set(on == activeHigh) }
-
 func command(line []byte) {
-	var pin machine.Pin
+	var pin testboard.LED
 	on := false
 	switch string(line) {
 	case "ALL OFF":
-		for _, p := range [...]machine.Pin{testboard.LED14, testboard.LED15, testboard.LED26, testboard.LED27} {
-			setLED(p, false)
+		for _, p := range [...]testboard.LED{testboard.LED14, testboard.LED15, testboard.LED26, testboard.LED27} {
+			testboard.Set(p, false)
 		}
 		return
 	case "LED 14 ON":
@@ -43,19 +38,16 @@ func command(line []byte) {
 	default:
 		return // Includes attempts to control GP28.
 	}
-	setLED(pin, on)
+	testboard.Set(pin, on)
 }
 
 func main() {
-	for _, p := range [...]machine.Pin{testboard.LED14, testboard.LED15, testboard.LED26, testboard.LED27, testboard.Heartbeat} {
-		p.Configure(machine.PinConfig{Mode: machine.PinOutput})
-		setLED(p, false)
-	}
+	testboard.Init()
 	go func() {
 		for {
-			setLED(testboard.Heartbeat, true)
+			testboard.Set(testboard.Heartbeat, true)
 			time.Sleep(500 * time.Millisecond)
-			setLED(testboard.Heartbeat, false)
+			testboard.Set(testboard.Heartbeat, false)
 			time.Sleep(500 * time.Millisecond)
 		}
 	}()

@@ -2,25 +2,17 @@ package main
 
 import (
 	"cdctest/internal/testboard"
-	"machine"
 	"machine/usb/cdc"
 	"time"
 )
 
-const activeHigh = true          // Confirm wiring and resistors before powering LEDs.
-func led(p machine.Pin, on bool) { p.Set(on == activeHigh) }
-
 func main() {
-	pins := [...]machine.Pin{testboard.LED14, testboard.LED15, testboard.LED26, testboard.LED27, testboard.Heartbeat}
-	for _, p := range pins {
-		p.Configure(machine.PinConfig{Mode: machine.PinOutput})
-		led(p, false)
-	}
+	testboard.Init()
 	go func() {
 		for {
-			led(testboard.Heartbeat, true)
+			testboard.Set(testboard.Heartbeat, true)
 			time.Sleep(500 * time.Millisecond)
-			led(testboard.Heartbeat, false)
+			testboard.Set(testboard.Heartbeat, false)
 			time.Sleep(500 * time.Millisecond)
 		}
 	}()
@@ -39,9 +31,9 @@ func main() {
 	var rxUntil, txUntil, errUntil, sendDeadline time.Time
 	for {
 		now := time.Now()
-		led(testboard.LED14, now.Before(rxUntil))
-		led(testboard.LED15, now.Before(txUntil))
-		led(testboard.LED27, halted || now.Before(errUntil))
+		testboard.Set(testboard.LED14, now.Before(rxUntil))
+		testboard.Set(testboard.LED15, now.Before(txUntil))
+		testboard.Set(testboard.LED27, halted || now.Before(errUntil))
 		if sending {
 			select {
 			case ok := <-done:

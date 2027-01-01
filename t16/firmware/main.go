@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cdctest/internal/testboard"
 	"encoding/binary"
 	"machine"
 	"machine/usb"
@@ -167,8 +168,7 @@ func main() {
 	time.Sleep(100 * time.Millisecond)
 	machine.USBDev.Attach()
 
-	heartbeat := heartbeatPin()
-	heartbeat.Configure(machine.PinConfig{Mode: machine.PinOutput})
+	testboard.InitHeartbeat()
 	nextBeat := time.Now()
 	high := false
 	var packet [16]byte
@@ -192,7 +192,7 @@ func main() {
 
 		if !now.Before(nextBeat) {
 			high = !high
-			heartbeat.Set(high)
+			testboard.Set(testboard.Heartbeat, high)
 			nextBeat = now.Add(500 * time.Millisecond)
 		}
 		if machine.Serial.Buffered() >= len(packet) {

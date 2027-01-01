@@ -15,5 +15,5 @@ func main() {
 	// discard the startup descriptors before switching to T13.
 	machine.USBDev.Detach()
 	time.Sleep(250 * time.Millisecond)
-	firmware.Run(machine.LED, machine.USBDev.Attach)
+	firmware.Run(machine.USBDev.Attach)
 }

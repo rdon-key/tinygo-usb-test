@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cdctest/internal/testboard"
 	"cdctest/t14/internal/protocol"
 	"machine"
 	"machine/usb"
@@ -26,8 +27,7 @@ var descriptors = descriptor.Descriptor{
 }
 
 func main() {
-	led := heartbeatPin()
-	led.Configure(machine.PinConfig{Mode: machine.PinOutput})
+	testboard.InitHeartbeat()
 	machine.USBDev.Detach()
 	time.Sleep(250 * time.Millisecond)
 
@@ -41,7 +41,7 @@ func main() {
 	machine.USBDev.Attach()
 
 	for on := true; ; on = !on {
-		led.Set(on)
+		testboard.Set(testboard.Heartbeat, on)
 		time.Sleep(500 * time.Millisecond)
 	}
 }

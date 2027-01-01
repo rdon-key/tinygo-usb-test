@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/binary"
-	"machine"
 	"runtime/volatile"
 	"unsafe"
 )
@@ -20,8 +19,6 @@ var nextIn [16]bool
 
 //go:extern machine.epXdata0Out
 var nextOut [16]bool
-
-func heartbeatPin() machine.Pin { return machine.GP28 }
 
 func dpram(offset uintptr) uint32 {
 	return (*volatile.Register32)(unsafe.Pointer(uintptr(0x50100000) + offset)).Get()

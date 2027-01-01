@@ -4,7 +4,6 @@ import (
 	"cdctest/internal/testboard"
 	"encoding/binary"
 	"errors"
-	"machine"
 	"machine/usb/cdc"
 	"time"
 )
@@ -72,23 +71,18 @@ func decode(b []byte) (frame, error) {
 	return f, nil
 }
 
-const activeHigh = true
-
 func setup() {
-	for _, p := range [...]machine.Pin{testboard.LED14, testboard.LED15, testboard.LED26, testboard.LED27, testboard.Heartbeat} {
-		p.Configure(machine.PinConfig{Mode: machine.PinOutput})
-		p.Set(!activeHigh)
-	}
+	testboard.Init()
 	go func() {
 		for {
-			testboard.Heartbeat.Set(activeHigh)
+			testboard.Set(testboard.Heartbeat, true)
 			time.Sleep(500 * time.Millisecond)
-			testboard.Heartbeat.Set(!activeHigh)
+			testboard.Set(testboard.Heartbeat, false)
 			time.Sleep(500 * time.Millisecond)
 		}
 	}()
 }
-func fail() { testboard.LED27.Set(activeHigh) }
+func fail() { testboard.Set(testboard.LED27, true) }
 
 // Firmware has fixed input storage and one reader. USB Write cannot be cancelled by this API.
 func receive() (frame, bool) {
