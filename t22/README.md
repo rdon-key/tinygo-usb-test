@@ -23,6 +23,9 @@ On Windows, append `.exe` to the host build output and invocation. Copy a UF2
 to the verified bootloader volume. A nice!nano-compatible board without a reset
 button enters the bootloader when RST touches GND twice within 0.5 s.
 
+Add `-tags shake` for a stronger load. It varies each delay from zero to twice the
+requested time, and sends empty mouse reports on a second IN endpoint.
+
 ## Run
 
 The firmware enumerates as `cafe:5a22`, product `T22 CDC Interrupt Latency`. Set

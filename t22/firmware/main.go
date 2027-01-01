@@ -35,6 +35,7 @@ func main() {
 	loopsPerMS = calibrate()
 	go blink()
 	go delayInterrupts()
+	startLoad()
 	for {
 		delayUS := waitStart()
 		machine.Serial.Write([]byte("T22 READY\n"))
@@ -117,8 +118,9 @@ func blink() {
 func delayInterrupts() {
 	for {
 		if n := delayLoops.Get(); n != 0 {
+			loops := jitter(n)
 			state := interrupt.Disable()
-			spin(n)
+			spin(loops)
 			interrupt.Restore(state)
 		}
 		runtime.Gosched()
